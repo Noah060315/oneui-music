@@ -15,6 +15,7 @@ enum class HomeRowOrderMode {
     MANUAL,
 }
 
+@Serializable
 enum class MediaKind {
     SONG,
     ALBUM,
@@ -35,11 +36,17 @@ data class Track(
     val isDolbyAtmos: Boolean = false,
     val playlistSetVideoId: String? = null,
     val musicVideoType: String? = null,
+    val localUri: String? = null,
+    val mimeType: String? = null,
 ) {
+    val isLocal: Boolean
+        get() = !localUri.isNullOrBlank()
+
     val subtitleText: String
         get() = if (qualityLabel.isNotBlank()) "$artist • $qualityLabel" else artist
 }
 
+@Serializable
 data class MediaCardItem(
     val id: String,
     val title: String,
@@ -56,6 +63,7 @@ data class MediaCardItem(
     val musicVideoType: String? = null,
 )
 
+@Serializable
 data class HeroBannerSlide(
     val id: String,
     val title: String,
@@ -65,6 +73,7 @@ data class HeroBannerSlide(
     val query: String? = null,
 )
 
+@Serializable
 data class MoodChip(
     val id: String,
     val label: String,
@@ -72,12 +81,14 @@ data class MoodChip(
     val fallbackQuery: String? = null,
 )
 
+@Serializable
 enum class HomeShelfStyle {
     CAROUSEL,
     COMPACT_GRID,
     VERTICAL_LIST,
 }
 
+@Serializable
 data class FeedSection(
     val title: String,
     val items: List<MediaCardItem>,
@@ -86,13 +97,14 @@ data class FeedSection(
     val style: HomeShelfStyle = HomeShelfStyle.CAROUSEL,
 )
 
+@Serializable
 data class HomeFeedData(
-    val banners: List<HeroBannerSlide>,
-    val chips: List<MoodChip>,
+    val banners: List<HeroBannerSlide> = emptyList(),
+    val chips: List<MoodChip> = emptyList(),
     val quickPicksTitle: String = "Quick picks",
     val quickPicks: List<MediaCardItem> = emptyList(),
-    val listenAgain: List<MediaCardItem>,
-    val mixedForYou: List<MediaCardItem>,
+    val listenAgain: List<MediaCardItem> = emptyList(),
+    val mixedForYou: List<MediaCardItem> = emptyList(),
     val extraSections: List<FeedSection> = emptyList(),
     val isLive: Boolean = false,
     val continuationToken: String? = null,
@@ -101,13 +113,32 @@ data class HomeFeedData(
 ) {
     val hasMore: Boolean
         get() = !continuationToken.isNullOrBlank()
+
+    val hasContent: Boolean
+        get() = banners.isNotEmpty() ||
+            quickPicks.isNotEmpty() ||
+            listenAgain.isNotEmpty() ||
+            mixedForYou.isNotEmpty() ||
+            extraSections.isNotEmpty()
+
+    companion object {
+        fun empty(): HomeFeedData = HomeFeedData()
+    }
 }
 
+@Serializable
 data class DiscoverFeedData(
-    val moodsAndGenres: List<MediaCardItem>,
-    val chartSections: List<FeedSection>,
+    val moodsAndGenres: List<MediaCardItem> = emptyList(),
+    val chartSections: List<FeedSection> = emptyList(),
     val isLive: Boolean = false,
-)
+) {
+    val hasContent: Boolean
+        get() = moodsAndGenres.isNotEmpty() || chartSections.isNotEmpty()
+
+    companion object {
+        fun empty(): DiscoverFeedData = DiscoverFeedData()
+    }
+}
 
 data class DetailPageData(
     val id: String,
@@ -263,8 +294,45 @@ object AuthValidation {
         return unquoted.takeIf { it.isNotEmpty() && it != "null" && it != "undefined" }
     }
 
+    /**
+     * Normalizes YouTube Music `ytcfg.get('DATASYNC_ID')` values such as `"12345||"` or
+     * `"brandId||personalId"` so InnerTube `onBehalfOfUser` never receives invalid `||` suffixes
+     * that trigger HTTP 400 INVALID_ARGUMENT responses.
+     */
+    fun normalizeDataSyncId(raw: String?): String? {
+        val cleaned = raw?.trim().orEmpty()
+        if (cleaned.isEmpty() || cleaned == "null" || cleaned == "undefined") return null
+        val candidate = if (cleaned.contains("||")) {
+            cleaned.substringBefore("||").trim().ifEmpty {
+                cleaned.substringAfter("||").trim()
+            }
+        } else {
+            cleaned
+        }
+        if (candidate.isEmpty() || candidate == "0" || !candidate.all(Char::isDigit)) {
+            return null
+        }
+        return candidate
+    }
+
     private const val MAX_PLAYLIST_TITLE_LENGTH = 150
 }
+
+data class AudioStreamInfo(
+    val formatLabel: String = "",
+    val codec: String? = null,
+    val container: String? = null,
+    val mimeType: String? = null,
+    val bitrateKbps: Int? = null,
+    val sampleRateHz: Int? = null,
+    val channelCount: Int? = null,
+    val loudnessDb: Double? = null,
+    val contentLengthBytes: Long? = null,
+    val itag: Int? = null,
+    val protocol: String? = null,
+    val sourceLabel: String = "",
+    val clientName: String? = null,
+)
 
 enum class RepeatMode {
     OFF,

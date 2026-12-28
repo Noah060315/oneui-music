@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.People
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Reorder
 import androidx.compose.material.icons.rounded.SwitchAccount
@@ -77,6 +78,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.noah060315.oneuimusic.BuildConfig
+import com.noah060315.oneuimusic.data.LocalLibraryState
 import com.noah060315.oneuimusic.data.UserPreferences
 import com.noah060315.oneuimusic.data.model.AccountOption
 import com.noah060315.oneuimusic.data.model.AccountState
@@ -111,12 +113,14 @@ private val CollapsedHeaderHeight = 56.dp
 fun MenuScreen(
     preferences: UserPreferences,
     accountState: AccountState,
+    localLibraryState: LocalLibraryState = LocalLibraryState(),
     onSignInClick: () -> Unit,
     onSignOutClick: () -> Unit,
     onSwitchAccount: (AccountOption) -> Unit,
     onRefreshLibrary: () -> Unit,
     onOpenLikedSongs: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenOfflineLibrary: () -> Unit = {},
     onOpenLibraryCard: (MediaCardItem) -> Unit,
     onCreatePlaylist: (String) -> Unit,
     onSelectTheme: (ThemeMode) -> Unit,
@@ -487,6 +491,25 @@ fun MenuScreen(
                         countLabel = "$historyCount tracks",
                         onClick = onOpenHistory,
                         modifier = Modifier.weight(1f),
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                OneUiGroupedCard {
+                    val localSubtitle = when {
+                        !localLibraryState.hasPermission -> "Tap to allow access"
+                        localLibraryState.isLoading -> "Scanning audio files..."
+                        localLibraryState.tracks.isEmpty() -> "No audio files found"
+                        else -> "${localLibraryState.tracks.size} songs"
+                    }
+                    OneUiSettingsRow(
+                        icon = Icons.Rounded.PhoneAndroid,
+                        iconTint = Color(0xFF28B59B),
+                        title = "On this device",
+                        subtitle = localSubtitle,
+                        valueHighlight = localLibraryState.hasPermission && localLibraryState.tracks.isNotEmpty(),
+                        onClick = onOpenOfflineLibrary,
+                        modifier = Modifier.testTag("menu_on_this_device_row"),
                     )
                 }
 
@@ -1010,10 +1033,11 @@ private fun OneUiSettingsRow(
     showChevron: Boolean = true,
     trailingIcon: ImageVector = Icons.Rounded.ChevronRight,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = OneUiTheme.colors
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .oneUiRecoilClickable(
                 scaleDown = OneUiMotion.RecoilListScale,

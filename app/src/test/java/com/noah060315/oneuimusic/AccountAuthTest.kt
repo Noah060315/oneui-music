@@ -99,4 +99,15 @@ class AccountAuthTest {
         assertTrue("PL123" in library.savedPlaylistIds)
         assertTrue("UC123" in library.subscribedArtistIds)
     }
+
+    @Test
+    fun normalizesCompositeDataSyncIds() {
+        assertNull(AuthValidation.normalizeDataSyncId(null))
+        assertNull(AuthValidation.normalizeDataSyncId("   "))
+        assertNull(AuthValidation.normalizeDataSyncId("||"))
+        assertEquals("10987654321", AuthValidation.normalizeDataSyncId("10987654321||"))
+        assertEquals("10987654321", AuthValidation.normalizeDataSyncId("  10987654321  "))
+        assertEquals("999111", AuthValidation.normalizeDataSyncId("999111||10987654321"))
+        assertEquals("10987654321", AuthValidation.normalizeDataSyncId("||10987654321"))
+    }
 }

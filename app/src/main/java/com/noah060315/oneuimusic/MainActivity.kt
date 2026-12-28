@@ -24,6 +24,9 @@ class MainActivity : ComponentActivity() {
             repository = container.musicRepository,
             preferencesRepository = container.preferencesRepository,
             playerController = container.playerController,
+            feedCacheStore = container.feedCacheStore,
+            networkMonitor = container.networkMonitor,
+            localMusicRepository = container.localMusicRepository,
         )
     }
 

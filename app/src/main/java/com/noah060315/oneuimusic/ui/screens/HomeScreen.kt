@@ -61,6 +61,8 @@ import com.noah060315.oneuimusic.data.model.MediaCardItem
 import com.noah060315.oneuimusic.data.model.MoodChip
 import com.noah060315.oneuimusic.ui.components.ArtworkCard
 import com.noah060315.oneuimusic.ui.components.HeroWaveBanner
+import com.noah060315.oneuimusic.ui.components.OneUiNoNetworkEmptyState
+import com.noah060315.oneuimusic.ui.components.OneUiOfflineBanner
 import com.noah060315.oneuimusic.ui.components.OneUiPillPlayButton
 import com.noah060315.oneuimusic.ui.components.OneUiSectionHeader
 import com.noah060315.oneuimusic.ui.components.oneUiRecoilClickable
@@ -80,6 +82,7 @@ fun HomeScreen(
     feed: HomeFeedData,
     selectedChipId: String,
     isRefreshing: Boolean,
+    isOnline: Boolean = true,
     currentPlayingTrackId: String?,
     isPlaying: Boolean,
     songVersionsOnly: Boolean = false,
@@ -87,6 +90,7 @@ fun HomeScreen(
     homeRowOrder: List<String> = emptyList(),
     onSearchClick: () -> Unit,
     onOpenRowOrder: () -> Unit = {},
+    onOpenOfflineLibrary: () -> Unit = {},
     onBannerClick: (HeroBannerSlide) -> Unit,
     onChipClick: (MoodChip) -> Unit,
     onCardClick: (MediaCardItem) -> Unit,
@@ -211,60 +215,110 @@ fun HomeScreen(
                 }
             }
 
-            // Hero Wave Banner Carousel
-            item(key = "hero_banner") {
-                HeroWaveBanner(
-                    banners = feed.banners,
-                    onBannerClick = onBannerClick,
-                )
-                Spacer(modifier = Modifier.height(18.dp))
+            if (!isOnline && feed.hasContent) {
+                item(key = "home_offline_banner") {
+                    OneUiOfflineBanner(onOpenOfflineLibrary = onOpenOfflineLibrary)
+                    Spacer(modifier = Modifier.height(14.dp))
+                }
             }
 
-            // Mood Filter Chips Row ("Energise", "For you", "Relax", "Sleep", + live YTM chips)
-            item(key = "mood_chips") {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = OneUiSpacing.ScreenHorizontal),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    itemsIndexed(feed.chips, key = { idx, chip -> "${idx}_${chip.id}" }) { _, chip ->
-                        val isSelected = chip.id == selectedChipId
-                        val bgColor by animateColorAsState(
-                            targetValue = if (isSelected) colors.surfacePill else Color.Transparent,
-                            animationSpec = tween(220, easing = OneUiMotion.SineInOut80),
-                            label = "chipBg_${chip.id}",
-                        )
-                        val textColor by animateColorAsState(
-                            targetValue = if (isSelected) colors.onSurfaceHighest else colors.onSurfaceLowest,
-                            animationSpec = tween(220, easing = OneUiMotion.SineInOut80),
-                            label = "chipText_${chip.id}",
-                        )
-
+            if (!feed.hasContent) {
+                item(key = "home_empty_or_loading") {
+                    if (isRefreshing) {
                         Box(
                             modifier = Modifier
-                                .height(48.dp)
-                                .oneUiRecoilClickable(
-                                    scaleDown = OneUiMotion.RecoilButtonScale,
-                                    shape = OneUiShapes.Pill,
-                                    onClick = { onChipClick(chip) },
-                                )
-                                .padding(vertical = 4.dp)
-                                .background(bgColor, OneUiShapes.Pill)
-                                .padding(horizontal = 20.dp),
+                                .fillMaxWidth()
+                                .padding(vertical = 84.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                text = chip.label,
-                                color = textColor,
-                                fontSize = 15.5.sp,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                maxLines = 1,
+                            CircularProgressIndicator(
+                                color = colors.primary,
+                                strokeWidth = 3.dp,
+                                modifier = Modifier.size(32.dp),
                             )
                         }
+                    } else {
+                        OneUiNoNetworkEmptyState(
+                            isOnline = isOnline,
+                            onRetry = onRefresh,
+                            onOpenOfflineLibrary = onOpenOfflineLibrary,
+                        )
                     }
                 }
+            }
 
-                if (isRefreshing) {
-                    Spacer(modifier = Modifier.height(8.dp))
+            // Hero Wave Banner Carousel (only shown when real banners exist)
+            if (feed.banners.isNotEmpty()) {
+                item(key = "hero_banner") {
+                    HeroWaveBanner(
+                        banners = feed.banners,
+                        onBannerClick = onBannerClick,
+                    )
+                    Spacer(modifier = Modifier.height(18.dp))
+                }
+            }
+
+            // Mood Filter Chips Row (only shown when real chips exist)
+            if (feed.chips.isNotEmpty()) {
+                item(key = "mood_chips") {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = OneUiSpacing.ScreenHorizontal),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        itemsIndexed(feed.chips, key = { idx, chip -> "${idx}_${chip.id}" }) { _, chip ->
+                            val isSelected = chip.id == selectedChipId
+                            val bgColor by animateColorAsState(
+                                targetValue = if (isSelected) colors.surfacePill else Color.Transparent,
+                                animationSpec = tween(220, easing = OneUiMotion.SineInOut80),
+                                label = "chipBg_${chip.id}",
+                            )
+                            val textColor by animateColorAsState(
+                                targetValue = if (isSelected) colors.onSurfaceHighest else colors.onSurfaceLowest,
+                                animationSpec = tween(220, easing = OneUiMotion.SineInOut80),
+                                label = "chipText_${chip.id}",
+                            )
+
+                            Box(
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .oneUiRecoilClickable(
+                                        scaleDown = OneUiMotion.RecoilButtonScale,
+                                        shape = OneUiShapes.Pill,
+                                        onClick = { onChipClick(chip) },
+                                    )
+                                    .padding(vertical = 4.dp)
+                                    .background(bgColor, OneUiShapes.Pill)
+                                    .padding(horizontal = 20.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = chip.label,
+                                    color = textColor,
+                                    fontSize = 15.5.sp,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+
+                    if (isRefreshing) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = OneUiSpacing.ScreenHorizontal)
+                                .height(2.dp)
+                                .clip(OneUiShapes.Pill),
+                            color = colors.primary,
+                            trackColor = colors.surfacePill,
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
+                }
+            } else if (isRefreshing && feed.hasContent) {
+                item(key = "home_refresh_bar") {
                     LinearProgressIndicator(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -274,7 +328,6 @@ fun HomeScreen(
                         color = colors.primary,
                         trackColor = colors.surfacePill,
                     )
-                } else {
                     Spacer(modifier = Modifier.height(10.dp))
                 }
             }

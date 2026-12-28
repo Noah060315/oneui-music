@@ -255,7 +255,7 @@ fun DetailScreen(
             else -> {
                 val showSavePlaylist = detail.kind == MediaKind.PLAYLIST &&
                     !detail.id.startsWith("section_") &&
-                    detail.id !in setOf("LM", "local_liked", "history")
+                    detail.id !in setOf("LM", "local_liked", "history", "offline_local")
                 val showSubscribeArtist = detail.kind == MediaKind.ARTIST
 
                 LazyColumn(
@@ -501,6 +501,26 @@ fun DetailScreen(
                                         OneUiInsetDivider(startInset = 42.dp)
                                     }
                                 }
+                            }
+                        }
+                    } else {
+                        item(key = "empty_tracks") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 48.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = if (detail.id == "offline_local") {
+                                        "No audio files found on this device."
+                                    } else {
+                                        "No tracks in this collection yet."
+                                    },
+                                    color = colors.onSurfaceLowest,
+                                    fontSize = 15.sp,
+                                    textAlign = TextAlign.Center,
+                                )
                             }
                         }
                     }

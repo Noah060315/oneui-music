@@ -1,6 +1,8 @@
 package com.noah060315.oneuimusic.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -55,6 +57,7 @@ import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.noah060315.oneuimusic.data.HomeRowOrganizer
+import com.noah060315.oneuimusic.data.LocalMusicRepository
 import com.noah060315.oneuimusic.data.model.MediaKind
 import com.noah060315.oneuimusic.ui.components.ArtworkCard
 import com.noah060315.oneuimusic.ui.components.HomeRowOrderSheet
@@ -100,6 +103,25 @@ fun MainScreen(
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val dislikedIds by viewModel.dislikedIds.collectAsStateWithLifecycle()
     val isRowOrderSheetOpen by viewModel.isRowOrderSheetOpen.collectAsStateWithLifecycle()
+    val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+    val localLibraryState by viewModel.localLibraryState.collectAsStateWithLifecycle()
+
+    var pendingOpenOffline by remember { mutableStateOf(false) }
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val shouldOpen = pendingOpenOffline
+        pendingOpenOffline = false
+        viewModel.onLocalAudioPermissionResult(granted = granted, openLibraryAfter = shouldOpen)
+    }
+    val openOfflineLibraryWithPermission: () -> Unit = {
+        if (localLibraryState.hasPermission) {
+            viewModel.openOfflineLibrary()
+        } else {
+            pendingOpenOffline = true
+            audioPermissionLauncher.launch(LocalMusicRepository.requiredPermission())
+        }
+    }
 
     BackHandler(
         enabled = isNowPlayingOpen || isLoginOpen || detailState.isVisible || isSearchOpen || selectedTab != MainTab.HOME,
@@ -132,7 +154,8 @@ fun MainScreen(
                     detailState.data?.kind == MediaKind.PLAYLIST &&
                         !it.startsWith("section_") &&
                         it != "local_liked" &&
-                        it != "history"
+                        it != "history" &&
+                        it != "offline_local"
                 }
                 DetailScreen(
                     detail = detailState.data,
@@ -183,6 +206,7 @@ fun MainScreen(
                         feed = homeState.feed,
                         selectedChipId = homeState.selectedChipId,
                         isRefreshing = homeState.isRefreshing,
+                        isOnline = isOnline,
                         currentPlayingTrackId = playerState.currentTrack?.id,
                         isPlaying = playerState.isPlaying,
                         songVersionsOnly = preferences.songVersionsOnly,
@@ -190,6 +214,7 @@ fun MainScreen(
                         homeRowOrder = preferences.homeRowOrder,
                         onSearchClick = { viewModel.openSearch() },
                         onOpenRowOrder = viewModel::openRowOrderSheet,
+                        onOpenOfflineLibrary = openOfflineLibraryWithPermission,
                         onBannerClick = viewModel::onBannerClick,
                         onChipClick = { chip -> viewModel.refreshHome(chip) },
                         onCardClick = viewModel::onCardClick,
@@ -201,9 +226,12 @@ fun MainScreen(
                     MainTab.DISCOVER -> DiscoverScreen(
                         feed = discoverState.feed,
                         isLoading = discoverState.isLoading,
+                        isOnline = isOnline,
                         currentPlayingTrackId = playerState.currentTrack?.id,
                         isPlaying = playerState.isPlaying,
                         onSearchClick = { viewModel.openSearch() },
+                        onRetry = viewModel::loadDiscover,
+                        onOpenOfflineLibrary = openOfflineLibraryWithPermission,
                         onMoodClick = { mood -> viewModel.openSearch(mood.fallbackSearchQuery ?: mood.title) },
                         onCardClick = viewModel::onCardClick,
                         onPlayCard = viewModel::playCard,
@@ -211,12 +239,14 @@ fun MainScreen(
                     MainTab.MENU -> MenuScreen(
                         preferences = preferences,
                         accountState = accountState,
+                        localLibraryState = localLibraryState,
                         onSignInClick = viewModel::openLogin,
                         onSignOutClick = viewModel::signOut,
                         onSwitchAccount = viewModel::switchAccount,
                         onRefreshLibrary = viewModel::refreshLibrary,
                         onOpenLikedSongs = viewModel::openLikedSongsDetail,
                         onOpenHistory = viewModel::openHistoryDetail,
+                        onOpenOfflineLibrary = openOfflineLibraryWithPermission,
                         onOpenLibraryCard = viewModel::onCardClick,
                         onCreatePlaylist = { title -> viewModel.createPlaylist(title) },
                         onSelectTheme = viewModel::setThemeMode,
@@ -374,10 +404,10 @@ fun MainScreen(
                 val sheetHeight = lerp(MiniPlayerMetrics.Height, maxHeight, p)
                 val sheetCorner = lerp(MiniPlayerMetrics.CornerRadius, 0.dp, p)
                 val sheetShape = RoundedCornerShape(sheetCorner)
-                val blurRadius = lerp(30.dp, 56.dp, p)
-                val scrimAlpha = 0.28f + (0.56f - 0.28f) * p
-                val bottomScrimExtra = -0.14f * p
-                val topScrimExtra = 0.24f * p
+                val blurRadius = lerp(30.dp, 62.dp, p)
+                val scrimAlpha = 0.28f + (0.48f - 0.28f) * p
+                val bottomScrimExtra = -0.18f * p
+                val topScrimExtra = 0.36f * p
                 val sheetLeftPx = with(density) { sheetLeft.toPx() }
                 val sheetTopPx = with(density) { sheetTop.toPx() }
 

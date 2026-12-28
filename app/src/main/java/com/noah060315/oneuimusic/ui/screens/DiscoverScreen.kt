@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -40,6 +41,8 @@ import com.noah060315.oneuimusic.data.model.MediaCardItem
 import com.noah060315.oneuimusic.ui.components.ArtworkCard
 import com.noah060315.oneuimusic.ui.components.OneUiGroupedCard
 import com.noah060315.oneuimusic.ui.components.OneUiInsetDivider
+import com.noah060315.oneuimusic.ui.components.OneUiNoNetworkEmptyState
+import com.noah060315.oneuimusic.ui.components.OneUiOfflineBanner
 import com.noah060315.oneuimusic.ui.components.OneUiPillPlayButton
 import com.noah060315.oneuimusic.ui.components.OneUiSectionHeader
 import com.noah060315.oneuimusic.ui.components.oneUiRecoilClickable
@@ -52,9 +55,12 @@ import com.noah060315.oneuimusic.ui.theme.OneUiTheme
 fun DiscoverScreen(
     feed: DiscoverFeedData,
     isLoading: Boolean,
+    isOnline: Boolean = true,
     currentPlayingTrackId: String?,
     isPlaying: Boolean,
     onSearchClick: () -> Unit,
+    onRetry: () -> Unit = {},
+    onOpenOfflineLibrary: () -> Unit = {},
     onMoodClick: (MediaCardItem) -> Unit,
     onCardClick: (MediaCardItem) -> Unit,
     onPlayCard: (MediaCardItem, List<MediaCardItem>) -> Unit,
@@ -119,39 +125,73 @@ fun DiscoverScreen(
             }
         }
 
-        // Moods & Genres rounded pill grid
-        item(key = "moods_header") {
-            OneUiSectionHeader(title = "Moods & genres")
-            Spacer(modifier = Modifier.height(4.dp))
+        if (!isOnline && feed.hasContent) {
+            item(key = "discover_offline_banner") {
+                OneUiOfflineBanner(onOpenOfflineLibrary = onOpenOfflineLibrary)
+                Spacer(modifier = Modifier.height(14.dp))
+            }
         }
 
-        item(key = "moods_grid") {
-            val rows = feed.moodsAndGenres.chunked(2)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = OneUiSpacing.ScreenHorizontal),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                rows.forEach { pair ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        if (!feed.hasContent) {
+            item(key = "discover_empty_or_loading") {
+                if (isLoading) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 84.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        pair.forEach { item ->
-                            MoodTileCard(
-                                item = item,
-                                onClick = { onMoodClick(item) },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        if (pair.size == 1) {
-                            Spacer(modifier = Modifier.weight(1f))
+                        CircularProgressIndicator(
+                            color = colors.primary,
+                            strokeWidth = 3.dp,
+                            modifier = Modifier.size(32.dp),
+                        )
+                    }
+                } else {
+                    OneUiNoNetworkEmptyState(
+                        isOnline = isOnline,
+                        onRetry = onRetry,
+                        onOpenOfflineLibrary = onOpenOfflineLibrary,
+                    )
+                }
+            }
+        }
+
+        // Moods & Genres rounded pill grid
+        if (feed.moodsAndGenres.isNotEmpty()) {
+            item(key = "moods_header") {
+                OneUiSectionHeader(title = "Moods & genres")
+                Spacer(modifier = Modifier.height(4.dp))
+            }
+
+            item(key = "moods_grid") {
+                val rows = feed.moodsAndGenres.chunked(2)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = OneUiSpacing.ScreenHorizontal),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    rows.forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            pair.forEach { item ->
+                                MoodTileCard(
+                                    item = item,
+                                    onClick = { onMoodClick(item) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            if (pair.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                         }
                     }
                 }
+                Spacer(modifier = Modifier.height(22.dp))
             }
-            Spacer(modifier = Modifier.height(22.dp))
         }
 
         // Live YouTube Music Charts

@@ -1,5 +1,8 @@
 package com.noah060315.oneuimusic.ui.screens
 
+import android.content.Intent
+import android.media.AudioManager
+import android.media.audiofx.AudioEffect
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -35,8 +38,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -81,7 +86,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -95,6 +103,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -107,6 +116,7 @@ import com.noah060315.oneuimusic.data.model.MediaCardItem
 import com.noah060315.oneuimusic.data.model.RepeatMode
 import com.noah060315.oneuimusic.data.model.Track
 import com.noah060315.oneuimusic.data.model.formatDurationMillis
+import com.noah060315.oneuimusic.data.model.formatDurationSeconds
 import com.noah060315.oneuimusic.player.PlayerUiState
 import com.noah060315.oneuimusic.ui.components.ArtworkCard
 import com.noah060315.oneuimusic.ui.components.DolbyDoubleDEmblem
@@ -121,7 +131,7 @@ import com.noah060315.oneuimusic.ui.theme.OneUiTheme
 import kotlin.math.abs
 
 object NowPlayingMetrics {
-    val ArtworkSize = 312.dp
+    val ArtworkSize = 316.dp
     val ArtworkCorner = 28.dp
     val ArtworkShape = RoundedCornerShape(ArtworkCorner)
     const val PausedArtworkScale = 0.78f
@@ -197,33 +207,101 @@ fun NowPlayingSheet(
     }
 
     if (showAudioInfoDialog) {
+        val streamInfo = playerState.audioStreamInfo
+        val route = playerState.audioRoute
+        val sampleRateLabel = streamInfo.sampleRateHz?.let { hz ->
+            String.format(java.util.Locale.US, "%.1f kHz", hz / 1000.0)
+        }
+        val channelLabel = when (val ch = streamInfo.channelCount) {
+            null -> null
+            1 -> "Mono (1 ch)"
+            2 -> "Stereo (2 ch)"
+            6 -> "5.1 Surround (6 ch)"
+            8 -> "7.1 Surround (8 ch)"
+            else -> "$ch channels"
+        }
+        val sizeLabel = streamInfo.contentLengthBytes?.let { bytes ->
+            String.format(java.util.Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
+        }
+        val loudnessLabel = streamInfo.loudnessDb?.let { db ->
+            String.format(java.util.Locale.US, "%.1f dB", db)
+        }
+
         AlertDialog(
             onDismissRequest = { showAudioInfoDialog = false },
             containerColor = colors.surface,
-            title = { Text("Audio stream", color = colors.onSurfaceHighest) },
+            title = { Text("Song info", color = colors.onSurfaceHighest, fontWeight = FontWeight.SemiBold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    // Highlighted streaming quality pill
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.primary.copy(alpha = 0.14f), OneUiShapes.MiniThumb)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         if (playerState.audioFormatBadge.contains("Dolby", ignoreCase = true) ||
-                            activeTrack.isDolbyAtmos
+                            activeTrack.isDolbyAtmos ||
+                            route.isAtmosCapable
                         ) {
                             DolbyDoubleDEmblem(
                                 color = colors.primaryHigh,
-                                modifier = Modifier.padding(end = 6.dp),
+                                modifier = Modifier.padding(end = 8.dp),
                             )
                         }
-                        Text(
-                            text = playerState.audioFormatBadge.ifBlank { "Standard stereo" },
-                            color = colors.primaryHigh,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                        Column {
+                            Text(
+                                text = playerState.audioFormatBadge.ifBlank {
+                                    streamInfo.formatLabel.ifBlank { "System Audio" }
+                                },
+                                color = colors.primaryHigh,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = route.decoderSummary,
+                                color = colors.onSurfaceLow,
+                                fontSize = 11.5.sp,
+                            )
+                        }
                     }
-                    Text(
-                        text = "${activeTrack.title} • ${activeTrack.artist}",
-                        color = colors.onSurfaceLow,
-                        fontSize = 13.5.sp,
-                    )
+
+                    // Track metadata
+                    SongInfoSectionHeader("Track metadata")
+                    SongInfoRow("Title", activeTrack.title)
+                    SongInfoRow("Artist", activeTrack.artist)
+                    activeTrack.album?.takeIf { it.isNotBlank() }?.let {
+                        SongInfoRow("Album", it)
+                    }
+                    activeTrack.durationSeconds?.takeIf { it > 0 }?.let {
+                        SongInfoRow("Duration", formatDurationSeconds(it))
+                    }
+                    SongInfoRow("Source", streamInfo.sourceLabel.ifBlank { if (activeTrack.isLocal) "On this device" else "YouTube Music" })
+
+                    // Streaming & audio format details
+                    SongInfoSectionHeader("Streaming & format")
+                    streamInfo.container?.let { SongInfoRow("Container", it) }
+                    streamInfo.codec?.let { SongInfoRow("Codec", it) }
+                    streamInfo.bitrateKbps?.let { SongInfoRow("Bitrate", "$it kbps") }
+                    sampleRateLabel?.let { SongInfoRow("Sample rate", it) }
+                    channelLabel?.let { SongInfoRow("Channels", it) }
+                    streamInfo.protocol?.let { SongInfoRow("Protocol", it) }
+                    loudnessLabel?.let { SongInfoRow("Loudness", it) }
+                    sizeLabel?.let { SongInfoRow("Size", it) }
+                    streamInfo.itag?.let { SongInfoRow("Stream itag", "$it") }
+                    streamInfo.mimeType?.let { SongInfoRow("MIME type", it) }
+                    streamInfo.clientName?.let { SongInfoRow("Client", it) }
+
+                    // Output hardware path
+                    SongInfoSectionHeader("Audio output")
+                    SongInfoRow("Device", route.deviceLabel)
+                    SongInfoRow("Path", route.decoderSummary)
                 }
             },
             confirmButton = {
@@ -362,13 +440,15 @@ fun NowPlayingSheet(
             NativeBlurredCoverBackdrop(
                 imageUrl = activeTrack.thumbnailUrl,
                 title = activeTrack.title,
-                blurRadius = 56.dp,
-                scrimAlpha = 0.56f,
-                bottomScrimExtra = -0.14f,
-                topScrimExtra = 0.24f,
+                blurRadius = 62.dp,
+                scrimAlpha = 0.48f,
+                bottomScrimExtra = -0.18f,
+                topScrimExtra = 0.36f,
                 modifier = Modifier.fillMaxSize(),
             )
         }
+
+        val context = LocalContext.current
 
         Column(
             modifier = Modifier
@@ -376,7 +456,7 @@ fun NowPlayingSheet(
                 .statusBarsPadding()
                 .navigationBarsPadding(),
         ) {
-            // Minimal Samsung Music top bar: Collapse chevron (left) | Lyrics, Quality, More (right)
+            // Flat Samsung Music top bar: Collapse chevron (left) | Replay, Volume, EQ, More (right)
             val dragModifier = if (onDragDeltaY != null || onDragEnd != null) {
                 Modifier.pointerInput(Unit) {
                     val velocityTracker = VelocityTracker()
@@ -400,28 +480,20 @@ fun NowPlayingSheet(
                 Modifier
             }
 
-            val glassFill = if (colors.isDark) Color(0x4224242C) else Color(0xCCF4F4F8)
-            val glassBorderBrush = Brush.verticalGradient(
-                colors = listOf(colors.floatingBorderTop, colors.floatingBorderBottom),
-            )
-
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .graphicsLayer { alpha = contentAlpha }
                     .then(dragModifier)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // One UI floating circular glass collapse button
                 val collapseLabel = if (selectedTab != NowPlayingTab.PLAYER) "Back to player" else "Collapse player"
                 Box(
                     modifier = Modifier
                         .size(48.dp)
                         .testTag("now_playing_collapse")
                         .semantics { contentDescription = collapseLabel }
-                        .background(glassFill, CircleShape)
-                        .border(0.8.dp, glassBorderBrush, CircleShape)
                         .oneUiRecoilClickable(
                             scaleDown = OneUiMotion.RecoilButtonScale,
                             shape = CircleShape,
@@ -436,12 +508,11 @@ fun NowPlayingSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     OneUiCollapseChevronIcon(
-                        color = colors.onSurfaceHighest,
-                        modifier = Modifier.size(20.dp),
+                        color = Color.White,
+                        modifier = Modifier.size(24.dp),
                     )
                 }
 
-                // Subtle centered pane title only when viewing full Lyrics or Up Next
                 Box(
                     modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.Center,
@@ -449,93 +520,102 @@ fun NowPlayingSheet(
                     if (selectedTab != NowPlayingTab.PLAYER) {
                         Text(
                             text = selectedTab.label,
-                            color = colors.onSurfaceHighest,
+                            color = Color.White,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
                 }
 
-                // One UI floating capsule pill grouping Lyrics, Equalizer, and Overflow actions
-                Box {
-                    Row(
-                        modifier = Modifier
-                            .height(48.dp)
-                            .background(glassFill, OneUiShapes.Pill)
-                            .border(0.8.dp, glassBorderBrush, OneUiShapes.Pill),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val lyricsActive = selectedTab == NowPlayingTab.LYRICS || showInlineLyrics
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("now_playing_lyrics_button")
-                                .semantics { contentDescription = "Lyrics" }
-                                .oneUiRecoilClickable(
-                                    scaleDown = OneUiMotion.RecoilButtonScale,
-                                    shape = CircleShape,
-                                    onClick = {
-                                        if (selectedTab == NowPlayingTab.PLAYER) {
-                                            showInlineLyrics = !showInlineLyrics
-                                        } else {
-                                            selectedTab = if (selectedTab == NowPlayingTab.LYRICS) {
-                                                NowPlayingTab.PLAYER
-                                            } else {
-                                                NowPlayingTab.LYRICS
-                                            }
-                                        }
-                                    },
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (lyricsActive) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .background(colors.primaryHigh.copy(alpha = 0.24f), CircleShape),
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("now_playing_restart_button")
+                        .semantics { contentDescription = "Restart track" }
+                        .oneUiRecoilClickable(
+                            scaleDown = OneUiMotion.RecoilButtonScale,
+                            shape = CircleShape,
+                            onClick = { onSeekTo(0L) },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    OneUiRestartCircleIcon(
+                        color = Color.White,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("now_playing_volume_button")
+                        .semantics { contentDescription = "Adjust media volume" }
+                        .oneUiRecoilClickable(
+                            scaleDown = OneUiMotion.RecoilButtonScale,
+                            shape = CircleShape,
+                            onClick = {
+                                val am = context.getSystemService(AudioManager::class.java)
+                                am?.adjustStreamVolume(
+                                    AudioManager.STREAM_MUSIC,
+                                    AudioManager.ADJUST_SAME,
+                                    AudioManager.FLAG_SHOW_UI,
                                 )
-                            }
-                            OneUiLyricsLinesIcon(
-                                color = if (lyricsActive) colors.primaryHigh else colors.onSurfaceHighest,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    OneUiSpeakerVolumeIcon(
+                        color = Color.White,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
 
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("now_playing_audio_info")
-                                .semantics { contentDescription = "Audio stream quality" }
-                                .oneUiRecoilClickable(
-                                    scaleDown = OneUiMotion.RecoilButtonScale,
-                                    shape = CircleShape,
-                                    onClick = { showAudioInfoDialog = true },
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            OneUiEqualizerBarsIcon(
-                                color = colors.onSurfaceHighest,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("now_playing_audio_info")
+                        .semantics { contentDescription = "Equalizer and audio quality" }
+                        .oneUiRecoilClickable(
+                            scaleDown = OneUiMotion.RecoilButtonScale,
+                            shape = CircleShape,
+                            onClick = {
+                                val eqIntent = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
+                                    putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
+                                    putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
+                                }
+                                if (eqIntent.resolveActivity(context.packageManager) != null) {
+                                    runCatching { context.startActivity(eqIntent) }
+                                        .onFailure { showAudioInfoDialog = true }
+                                } else {
+                                    showAudioInfoDialog = true
+                                }
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    OneUiEqualizerBarsIcon(
+                        color = Color.White,
+                        modifier = Modifier.size(23.dp),
+                    )
+                }
 
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("now_playing_more_button")
-                                .semantics { contentDescription = "More options" }
-                                .oneUiRecoilClickable(
-                                    scaleDown = OneUiMotion.RecoilButtonScale,
-                                    shape = CircleShape,
-                                    onClick = { showOverflowMenu = true },
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            OneUiOverflowDotsIcon(
-                                color = colors.onSurfaceHighest,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
+                Box {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("now_playing_more_button")
+                            .semantics { contentDescription = "More options" }
+                            .oneUiRecoilClickable(
+                                scaleDown = OneUiMotion.RecoilButtonScale,
+                                shape = CircleShape,
+                                onClick = { showOverflowMenu = true },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        OneUiOverflowDotsIcon(
+                            color = Color.White,
+                            modifier = Modifier.size(23.dp),
+                        )
                     }
 
                     DropdownMenu(
@@ -595,7 +675,7 @@ fun NowPlayingSheet(
                             )
                         }
                         DropdownMenuItem(
-                            text = { Text("Audio quality", color = colors.onSurfaceHighest) },
+                            text = { Text("Song info", color = colors.onSurfaceHighest) },
                             leadingIcon = {
                                 Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = colors.onSurfaceHigh)
                             },
@@ -703,19 +783,19 @@ private fun PlayerControlPane(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 22.dp),
+            .padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Spacer(modifier = Modifier.weight(0.25f))
+        Spacer(modifier = Modifier.height(10.dp))
 
-        // Large rounded squircle artwork with "Synced lyrics" badge tucked inside bottom-left corner
+        // Large rounded square artwork with "Synced lyrics" badge tucked inside bottom-left edge
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(322.dp),
+                .height(326.dp),
             contentAlignment = Alignment.Center,
         ) {
-            val targetArtworkSize = minOf(maxWidth, NowPlayingMetrics.ArtworkSize)
+            val targetArtworkSize = minOf(maxWidth - 16.dp, NowPlayingMetrics.ArtworkSize)
 
             Box(
                 modifier = Modifier
@@ -748,9 +828,9 @@ private fun PlayerControlPane(
                         labelSize = 24.sp,
                     )
 
-                    // "Synced lyrics" pill tucked snugly inside the artwork's bottom-left corner
+                    // "Synced lyrics" frosted tab flush inside the artwork's bottom-left corner
                     androidx.compose.animation.AnimatedVisibility(
-                        visible = hasSyncedLyrics && !showInlineLyrics && showArtwork,
+                        visible = hasAnyLyrics && !showInlineLyrics && showArtwork,
                         enter = fadeIn(tween(220)),
                         exit = fadeOut(tween(140)),
                         modifier = Modifier
@@ -759,16 +839,16 @@ private fun PlayerControlPane(
                     ) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(topEnd = 14.dp))
-                                .background(Color.Black.copy(alpha = 0.54f))
+                                .clip(RoundedCornerShape(topEnd = 12.dp))
+                                .background(Color(0xC25A5A5C))
                                 .clickable { onToggleInlineLyrics() }
-                                .padding(start = 14.dp, end = 12.dp, top = 6.dp, bottom = 7.dp),
+                                .padding(start = 14.dp, end = 12.dp, top = 5.dp, bottom = 6.dp),
                         ) {
                             Text(
-                                text = "Synced lyrics",
+                                text = if (hasSyncedLyrics) "Synced lyrics" else "Lyrics",
                                 color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Normal,
                             )
                         }
                     }
@@ -814,7 +894,7 @@ private fun PlayerControlPane(
                                 Icon(
                                     imageVector = Icons.Rounded.Album,
                                     contentDescription = "Show album cover",
-                                    tint = colors.onSurfaceHigh.copy(alpha = 0.82f),
+                                    tint = Color.White.copy(alpha = 0.86f),
                                     modifier = Modifier.size(22.dp),
                                 )
                             }
@@ -835,9 +915,9 @@ private fun PlayerControlPane(
         ) {
             Text(
                 text = currentTrack.title,
-                color = colors.onSurfaceHighest,
-                fontSize = 23.sp,
-                fontWeight = FontWeight.Medium,
+                color = Color.White,
+                fontSize = 24.5.sp,
+                fontWeight = FontWeight.Normal,
                 maxLines = 1,
                 textAlign = TextAlign.Center,
                 modifier = Modifier
@@ -863,8 +943,8 @@ private fun PlayerControlPane(
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = currentTrack.artist,
-                color = colors.onSurfaceHighest.copy(alpha = 0.78f),
-                fontSize = 14.5.sp,
+                color = Color.White.copy(alpha = 0.86f),
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -875,19 +955,20 @@ private fun PlayerControlPane(
 
         Spacer(modifier = Modifier.weight(1f))
 
-        // Spacious 3-icon action bar matching screenshot: Queue | Heart | Add (or Lyrics when signed out)
+        // Spacious 3-icon action bar matching screenshot: Queue+Note | Heart | Plus (or Lyrics when signed out)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer { alpha = contentAlpha }
-                .padding(horizontal = 8.dp),
+                .padding(horizontal = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
-                    .size(52.dp)
+                    .size(48.dp)
                     .testTag("now_playing_queue_button")
+                    .semantics { contentDescription = "Up Next queue" }
                     .oneUiRecoilClickable(
                         scaleDown = OneUiMotion.RecoilButtonScale,
                         shape = CircleShape,
@@ -895,17 +976,15 @@ private fun PlayerControlPane(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                    contentDescription = "Up Next queue",
-                    tint = colors.onSurfaceHighest,
+                OneUiQueueNoteIcon(
+                    color = Color.White,
                     modifier = Modifier.size(25.dp),
                 )
             }
 
             Box(
                 modifier = Modifier
-                    .size(52.dp)
+                    .size(48.dp)
                     .testTag("now_playing_like_button")
                     .oneUiRecoilClickable(
                         scaleDown = OneUiMotion.RecoilButtonScale,
@@ -917,16 +996,17 @@ private fun PlayerControlPane(
                 Icon(
                     imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                     contentDescription = if (isLiked) "Unlike" else "Like",
-                    tint = if (isLiked) colors.functionalRed else colors.onSurfaceHighest,
-                    modifier = Modifier.size(26.dp),
+                    tint = if (isLiked) colors.functionalRed else Color.White,
+                    modifier = Modifier.size(25.dp),
                 )
             }
 
             if (showAddToPlaylist) {
                 Box(
                     modifier = Modifier
-                        .size(52.dp)
+                        .size(48.dp)
                         .testTag("now_playing_add_to_playlist")
+                        .semantics { contentDescription = "Add to playlist" }
                         .oneUiRecoilClickable(
                             scaleDown = OneUiMotion.RecoilButtonScale,
                             shape = CircleShape,
@@ -934,18 +1014,17 @@ private fun PlayerControlPane(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = "Add to playlist",
-                        tint = colors.onSurfaceHighest,
-                        modifier = Modifier.size(28.dp),
+                    OneUiPlusIcon(
+                        color = Color.White,
+                        modifier = Modifier.size(23.dp),
                     )
                 }
             } else {
                 Box(
                     modifier = Modifier
-                        .size(52.dp)
+                        .size(48.dp)
                         .testTag("now_playing_inline_lyrics_action")
+                        .semantics { contentDescription = "Toggle synced lyrics" }
                         .oneUiRecoilClickable(
                             scaleDown = OneUiMotion.RecoilButtonScale,
                             shape = CircleShape,
@@ -953,19 +1032,17 @@ private fun PlayerControlPane(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Lyrics,
-                        contentDescription = "Toggle synced lyrics",
-                        tint = if (showInlineLyrics) colors.primaryHigh else colors.onSurfaceHighest,
-                        modifier = Modifier.size(23.dp),
+                    OneUiLyricsLinesIcon(
+                        color = if (showInlineLyrics) colors.primaryHigh else Color.White,
+                        modifier = Modifier.size(22.dp),
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
-        // Clean thin white seekbar matching Samsung Music
+        // Crisp thin white seekbar matching Samsung Music
         val sliderState = remember { SliderState(value = playerState.progress.coerceIn(0f, 1f)) }
         LaunchedEffect(playerState.progress, isDragging) {
             if (!isDragging) {
@@ -989,8 +1066,8 @@ private fun PlayerControlPane(
             thumb = {
                 Box(
                     modifier = Modifier
-                        .size(14.dp)
-                        .background(colors.onSurfaceHighest, CircleShape),
+                        .size(15.dp)
+                        .background(Color.White, CircleShape),
                 )
             },
             track = { state ->
@@ -998,8 +1075,8 @@ private fun PlayerControlPane(
                     sliderState = state,
                     modifier = Modifier.height(2.5.dp),
                     colors = SliderDefaults.colors(
-                        activeTrackColor = colors.onSurfaceHighest,
-                        inactiveTrackColor = colors.onSurfaceHighest.copy(alpha = 0.24f),
+                        activeTrackColor = Color.White,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.28f),
                     ),
                     drawStopIndicator = null,
                     thumbTrackGapSize = 0.dp,
@@ -1008,43 +1085,45 @@ private fun PlayerControlPane(
             modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer { alpha = contentAlpha }
-                .padding(horizontal = 4.dp),
+                .padding(horizontal = 2.dp),
         )
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer { alpha = contentAlpha }
-                .padding(horizontal = 8.dp),
+                .padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             val displayPos = if (isDragging) (dragFraction * playerState.durationMs).toLong() else playerState.positionMs
             Text(
                 text = formatDurationMillis(displayPos),
-                color = colors.onSurfaceHighest.copy(alpha = 0.85f),
+                color = Color.White.copy(alpha = 0.9f),
                 fontSize = 12.5.sp,
             )
             Text(
                 text = formatDurationMillis(playerState.durationMs),
-                color = colors.onSurfaceHighest.copy(alpha = 0.85f),
+                color = Color.White.copy(alpha = 0.9f),
                 fontSize = 12.5.sp,
             )
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
-        // 5 minimalist floating transport icons (no heavy solid circle behind Play/Pause!)
+        // 5 minimalist Samsung Music transport icons (crisp white, no circle behind Play/Pause)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .graphicsLayer { alpha = contentAlpha }
-                .padding(horizontal = 4.dp),
+                .graphicsLayer { alpha = contentAlpha },
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
                     .size(48.dp)
+                    .semantics {
+                        contentDescription = if (playerState.shuffleEnabled) "Shuffle on" else "Shuffle off"
+                    }
                     .oneUiRecoilClickable(
                         scaleDown = OneUiMotion.RecoilButtonScale,
                         shape = CircleShape,
@@ -1052,13 +1131,11 @@ private fun PlayerControlPane(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Shuffle,
-                    contentDescription = "Shuffle",
-                    tint = if (playerState.shuffleEnabled) {
+                OneUiShuffleIcon(
+                    color = if (playerState.shuffleEnabled) {
                         colors.primaryHigh
                     } else {
-                        colors.onSurfaceHighest.copy(alpha = 0.85f)
+                        Color.White.copy(alpha = 0.92f)
                     },
                     modifier = Modifier.size(23.dp),
                 )
@@ -1067,6 +1144,7 @@ private fun PlayerControlPane(
             Box(
                 modifier = Modifier
                     .size(56.dp)
+                    .semantics { contentDescription = "Previous" }
                     .oneUiRecoilClickable(
                         scaleDown = OneUiMotion.RecoilButtonScale,
                         shape = CircleShape,
@@ -1074,11 +1152,10 @@ private fun PlayerControlPane(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.SkipPrevious,
-                    contentDescription = "Previous",
-                    tint = colors.onSurfaceHighest,
-                    modifier = Modifier.size(34.dp),
+                OneUiSkipIcon(
+                    isNext = false,
+                    color = Color.White,
+                    modifier = Modifier.size(28.dp),
                 )
             }
 
@@ -1086,6 +1163,13 @@ private fun PlayerControlPane(
                 modifier = Modifier
                     .size(64.dp)
                     .testTag("now_playing_play_pause")
+                    .semantics {
+                        contentDescription = when {
+                            playerState.isBuffering -> "Buffering"
+                            playerState.isPlaying -> "Pause"
+                            else -> "Play"
+                        }
+                    }
                     .oneUiRecoilClickable(
                         scaleDown = OneUiMotion.RecoilButtonScale,
                         shape = CircleShape,
@@ -1095,16 +1179,19 @@ private fun PlayerControlPane(
             ) {
                 if (playerState.isBuffering) {
                     CircularProgressIndicator(
-                        color = colors.onSurfaceHighest,
+                        color = Color.White,
                         strokeWidth = 2.5.dp,
                         modifier = Modifier.size(28.dp),
                     )
+                } else if (playerState.isPlaying) {
+                    OneUiPauseIcon(
+                        color = Color.White,
+                        modifier = Modifier.size(28.dp),
+                    )
                 } else {
-                    Icon(
-                        imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (playerState.isPlaying) "Pause" else "Play",
-                        tint = colors.onSurfaceHighest,
-                        modifier = Modifier.size(44.dp),
+                    OneUiPlayIcon(
+                        color = Color.White,
+                        modifier = Modifier.size(28.dp),
                     )
                 }
             }
@@ -1112,6 +1199,7 @@ private fun PlayerControlPane(
             Box(
                 modifier = Modifier
                     .size(56.dp)
+                    .semantics { contentDescription = "Next" }
                     .oneUiRecoilClickable(
                         scaleDown = OneUiMotion.RecoilButtonScale,
                         shape = CircleShape,
@@ -1119,17 +1207,23 @@ private fun PlayerControlPane(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.SkipNext,
-                    contentDescription = "Next",
-                    tint = colors.onSurfaceHighest,
-                    modifier = Modifier.size(34.dp),
+                OneUiSkipIcon(
+                    isNext = true,
+                    color = Color.White,
+                    modifier = Modifier.size(28.dp),
                 )
             }
 
             Box(
                 modifier = Modifier
                     .size(48.dp)
+                    .semantics {
+                        contentDescription = when (playerState.repeatMode) {
+                            RepeatMode.OFF -> "Repeat off"
+                            RepeatMode.ALL -> "Repeat all"
+                            RepeatMode.ONE -> "Repeat one"
+                        }
+                    }
                     .oneUiRecoilClickable(
                         scaleDown = OneUiMotion.RecoilButtonScale,
                         shape = CircleShape,
@@ -1137,24 +1231,19 @@ private fun PlayerControlPane(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = if (playerState.repeatMode == RepeatMode.ONE) {
-                        Icons.Rounded.RepeatOne
-                    } else {
-                        Icons.Rounded.Repeat
-                    },
-                    contentDescription = "Repeat",
-                    tint = if (playerState.repeatMode != RepeatMode.OFF) {
+                OneUiRepeatIcon(
+                    repeatMode = playerState.repeatMode,
+                    color = if (playerState.repeatMode != RepeatMode.OFF) {
                         colors.primaryHigh
                     } else {
-                        colors.onSurfaceHighest.copy(alpha = 0.85f)
+                        Color.White.copy(alpha = 0.92f)
                     },
                     modifier = Modifier.size(23.dp),
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(22.dp))
+        Spacer(modifier = Modifier.height(26.dp))
     }
 }
 
@@ -1488,4 +1577,409 @@ private fun OneUiOverflowDotsIcon(
         }
     }
 }
+
+@Composable
+private fun OneUiRestartCircleIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val stroke = 1.75.dp.toPx()
+        val inset = stroke * 1.1f
+        val arcRect = Size(size.width - inset * 2f, size.height - inset * 2f)
+        drawArc(
+            color = color,
+            startAngle = -55f,
+            sweepAngle = 290f,
+            useCenter = false,
+            topLeft = Offset(inset, inset),
+            size = arcRect,
+            style = Stroke(width = stroke, cap = StrokeCap.Round),
+        )
+        // Arrowhead at top-left gap
+        val arrowTip = Offset(size.width * 0.42f, size.height * 0.12f)
+        val arrow = Path().apply {
+            moveTo(arrowTip.x - size.width * 0.11f, arrowTip.y - size.height * 0.04f)
+            lineTo(arrowTip.x + size.width * 0.05f, arrowTip.y + size.height * 0.02f)
+            lineTo(arrowTip.x - size.width * 0.02f, arrowTip.y + size.height * 0.14f)
+        }
+        drawPath(
+            path = arrow,
+            color = color,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        // Small play triangle inside center
+        val play = Path().apply {
+            moveTo(size.width * 0.42f, size.height * 0.36f)
+            lineTo(size.width * 0.65f, size.height * 0.50f)
+            lineTo(size.width * 0.42f, size.height * 0.64f)
+            close()
+        }
+        drawPath(path = play, color = color)
+    }
+}
+
+@Composable
+private fun OneUiSpeakerVolumeIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val stroke = 1.75.dp.toPx()
+        val body = Path().apply {
+            moveTo(size.width * 0.14f, size.height * 0.39f)
+            lineTo(size.width * 0.32f, size.height * 0.39f)
+            lineTo(size.width * 0.54f, size.height * 0.21f)
+            lineTo(size.width * 0.54f, size.height * 0.79f)
+            lineTo(size.width * 0.32f, size.height * 0.61f)
+            lineTo(size.width * 0.14f, size.height * 0.61f)
+            close()
+        }
+        drawPath(
+            path = body,
+            color = color,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        val innerRect = Rect(
+            left = size.width * 0.46f,
+            top = size.height * 0.34f,
+            right = size.width * 0.76f,
+            bottom = size.height * 0.66f,
+        )
+        drawArc(
+            color = color,
+            startAngle = -52f,
+            sweepAngle = 104f,
+            useCenter = false,
+            topLeft = innerRect.topLeft,
+            size = innerRect.size,
+            style = Stroke(width = stroke, cap = StrokeCap.Round),
+        )
+        val outerRect = Rect(
+            left = size.width * 0.36f,
+            top = size.height * 0.20f,
+            right = size.width * 0.90f,
+            bottom = size.height * 0.80f,
+        )
+        drawArc(
+            color = color,
+            startAngle = -52f,
+            sweepAngle = 104f,
+            useCenter = false,
+            topLeft = outerRect.topLeft,
+            size = outerRect.size,
+            style = Stroke(width = stroke, cap = StrokeCap.Round),
+        )
+    }
+}
+
+@Composable
+private fun OneUiQueueNoteIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val stroke = 1.75.dp.toPx()
+        drawLine(
+            color = color,
+            start = Offset(size.width * 0.10f, size.height * 0.24f),
+            end = Offset(size.width * 0.82f, size.height * 0.24f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(size.width * 0.10f, size.height * 0.48f),
+            end = Offset(size.width * 0.50f, size.height * 0.48f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(size.width * 0.10f, size.height * 0.72f),
+            end = Offset(size.width * 0.40f, size.height * 0.72f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        // Small eighth note on bottom right
+        drawLine(
+            color = color,
+            start = Offset(size.width * 0.72f, size.height * 0.42f),
+            end = Offset(size.width * 0.72f, size.height * 0.78f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(size.width * 0.72f, size.height * 0.42f),
+            end = Offset(size.width * 0.90f, size.height * 0.47f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawCircle(
+            color = color,
+            radius = size.width * 0.10f,
+            center = Offset(size.width * 0.62f, size.height * 0.78f),
+            style = Stroke(width = stroke),
+        )
+    }
+}
+
+@Composable
+private fun OneUiPlusIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val stroke = 1.75.dp.toPx()
+        drawLine(
+            color = color,
+            start = Offset(size.width * 0.50f, size.height * 0.12f),
+            end = Offset(size.width * 0.50f, size.height * 0.88f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(size.width * 0.12f, size.height * 0.50f),
+            end = Offset(size.width * 0.88f, size.height * 0.50f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
+private fun OneUiShuffleIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val stroke = 1.75.dp.toPx()
+        val p1 = Path().apply {
+            moveTo(size.width * 0.12f, size.height * 0.28f)
+            lineTo(size.width * 0.30f, size.height * 0.28f)
+            lineTo(size.width * 0.70f, size.height * 0.72f)
+            lineTo(size.width * 0.86f, size.height * 0.72f)
+        }
+        val p2 = Path().apply {
+            moveTo(size.width * 0.12f, size.height * 0.72f)
+            lineTo(size.width * 0.30f, size.height * 0.72f)
+            lineTo(size.width * 0.70f, size.height * 0.28f)
+            lineTo(size.width * 0.86f, size.height * 0.28f)
+        }
+        drawPath(p1, color, style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(p2, color, style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        // Arrowheads
+        val topHead = Path().apply {
+            moveTo(size.width * 0.76f, size.height * 0.17f)
+            lineTo(size.width * 0.88f, size.height * 0.28f)
+            lineTo(size.width * 0.76f, size.height * 0.39f)
+        }
+        val botHead = Path().apply {
+            moveTo(size.width * 0.76f, size.height * 0.61f)
+            lineTo(size.width * 0.88f, size.height * 0.72f)
+            lineTo(size.width * 0.76f, size.height * 0.83f)
+        }
+        drawPath(topHead, color, style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(botHead, color, style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+private fun OneUiSkipIcon(
+    isNext: Boolean,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val barWidth = size.width * 0.11f
+        val triTop = size.height * 0.22f
+        val triBot = size.height * 0.78f
+        val triMid = size.height * 0.50f
+        if (isNext) {
+            val t1 = Path().apply {
+                moveTo(size.width * 0.10f, triTop)
+                lineTo(size.width * 0.48f, triMid)
+                lineTo(size.width * 0.10f, triBot)
+                close()
+            }
+            val t2 = Path().apply {
+                moveTo(size.width * 0.44f, triTop)
+                lineTo(size.width * 0.80f, triMid)
+                lineTo(size.width * 0.44f, triBot)
+                close()
+            }
+            drawPath(t1, color)
+            drawPath(t2, color)
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(size.width * 0.80f, triTop),
+                size = Size(barWidth, triBot - triTop),
+                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
+            )
+        } else {
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(size.width * 0.09f, triTop),
+                size = Size(barWidth, triBot - triTop),
+                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
+            )
+            val t1 = Path().apply {
+                moveTo(size.width * 0.56f, triTop)
+                lineTo(size.width * 0.20f, triMid)
+                lineTo(size.width * 0.56f, triBot)
+                close()
+            }
+            val t2 = Path().apply {
+                moveTo(size.width * 0.90f, triTop)
+                lineTo(size.width * 0.52f, triMid)
+                lineTo(size.width * 0.90f, triBot)
+                close()
+            }
+            drawPath(t1, color)
+            drawPath(t2, color)
+        }
+    }
+}
+
+@Composable
+private fun OneUiPauseIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val barWidth = size.width * 0.20f
+        val barHeight = size.height * 0.78f
+        val top = (size.height - barHeight) / 2f
+        val radius = CornerRadius(barWidth * 0.42f, barWidth * 0.42f)
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(size.width * 0.20f, top),
+            size = Size(barWidth, barHeight),
+            cornerRadius = radius,
+        )
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(size.width * 0.60f, top),
+            size = Size(barWidth, barHeight),
+            cornerRadius = radius,
+        )
+    }
+}
+
+@Composable
+private fun OneUiPlayIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val play = Path().apply {
+            moveTo(size.width * 0.24f, size.height * 0.14f)
+            lineTo(size.width * 0.86f, size.height * 0.50f)
+            lineTo(size.width * 0.24f, size.height * 0.86f)
+            close()
+        }
+        drawPath(
+            path = play,
+            color = color,
+            style = Stroke(width = 3.dp.toPx(), join = StrokeJoin.Round, cap = StrokeCap.Round),
+        )
+        drawPath(path = play, color = color)
+    }
+}
+
+@Composable
+private fun OneUiRepeatIcon(
+    repeatMode: RepeatMode,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val stroke = 1.75.dp.toPx()
+            // Samsung Music clean "A ->" repeat silhouette for OFF/ALL; neat badge for ONE
+            val aPath = Path().apply {
+                moveTo(size.width * 0.22f, size.height * 0.60f)
+                lineTo(size.width * 0.42f, size.height * 0.16f)
+                lineTo(size.width * 0.62f, size.height * 0.60f)
+            }
+            drawPath(aPath, color, style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawLine(
+                color = color,
+                start = Offset(size.width * 0.29f, size.height * 0.45f),
+                end = Offset(size.width * 0.55f, size.height * 0.45f),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+            // Bottom forward arrow
+            drawLine(
+                color = color,
+                start = Offset(size.width * 0.14f, size.height * 0.78f),
+                end = Offset(size.width * 0.82f, size.height * 0.78f),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+            val head = Path().apply {
+                moveTo(size.width * 0.68f, size.height * 0.66f)
+                lineTo(size.width * 0.84f, size.height * 0.78f)
+                lineTo(size.width * 0.68f, size.height * 0.90f)
+            }
+            drawPath(head, color, style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+        if (repeatMode == RepeatMode.ONE) {
+            Text(
+                text = "1",
+                color = color,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 1.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SongInfoSectionHeader(text: String) {
+    Text(
+        text = text.uppercase(java.util.Locale.US),
+        color = OneUiTheme.colors.primaryHigh,
+        fontSize = 11.5.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.6.sp,
+        modifier = Modifier.padding(top = 6.dp),
+    )
+}
+
+@Composable
+private fun SongInfoRow(
+    label: String,
+    value: String,
+) {
+    val colors = OneUiTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top,
+    ) {
+        Text(
+            text = label,
+            color = colors.onSurfaceLowest,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(end = 12.dp),
+        )
+        Text(
+            text = value,
+            color = colors.onSurfaceHighest,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+    }
+}
+
+
 

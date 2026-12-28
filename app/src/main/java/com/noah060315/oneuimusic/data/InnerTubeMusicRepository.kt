@@ -81,6 +81,7 @@ class InnerTubeMusicRepository(context: Context) {
         isLenient = true
         ignoreUnknownKeys = true
         explicitNulls = false
+        encodeDefaults = true
     }
     private val sessionStore = AccountSessionStore(appContext)
 
@@ -171,20 +172,32 @@ class InnerTubeMusicRepository(context: Context) {
                 "Sign-in did not provide valid YouTube authentication cookies."
             }
             val safeAuthUser = authUser.trim().takeIf { it.isNotEmpty() && it.all(Char::isDigit) } ?: "0"
-            val tentative = AccountSession(
+            val normalizedDataSyncId = AuthValidation.normalizeDataSyncId(dataSyncId)
+
+            // Verify account without onBehalfOfUser/dataSyncId first because YouTube rejects
+            // malformed or composite `||` DATASYNC_ID values with HTTP 400 on account_menu.
+            val verificationSession = AccountSession(
                 cookie = cookie,
-                visitorData = visitorData,
-                dataSyncId = dataSyncId,
+                visitorData = visitorData?.takeIf { it.isNotBlank() },
+                dataSyncId = null,
                 authUser = safeAuthUser,
             )
-            applySessionToInnerTube(tentative)
+            applySessionToInnerTube(verificationSession)
 
             val resolvedVisitorData = visitorData?.takeIf { it.isNotBlank() }
                 ?: runCatching { innerTube.fetchFreshVisitorData() }.getOrNull()
 
-            val menuResponse = innerTube.accountMenu(YouTubeClient.WEB_REMIX)
+            var menuResponse = innerTube.accountMenu(YouTubeClient.WEB_REMIX)
             if (!menuResponse.status.isSuccess()) {
-                error("Could not verify YouTube account (${menuResponse.status.value}).")
+                val remixError = extractSafeApiError(menuResponse)
+                val webFallback = runCatching { innerTube.accountMenu(YouTubeClient.WEB) }.getOrNull()
+                if (webFallback != null && webFallback.status.isSuccess()) {
+                    menuResponse = webFallback
+                } else {
+                    val detail = remixError ?: webFallback?.let { extractSafeApiError(it) }
+                    val suffix = if (!detail.isNullOrBlank()) ": $detail" else ""
+                    error("Could not verify YouTube account (${menuResponse.status.value})$suffix.")
+                }
             }
             val menuBody = json.decodeFromString<AccountMenuResponse>(menuResponse.bodyAsText())
             val accountInfo = menuBody.actions
@@ -199,8 +212,8 @@ class InnerTubeMusicRepository(context: Context) {
 
             val accounts = fetchAvailableAccounts()
             val selectedAccount = accounts.firstOrNull { it.isSelected }
-            val resolvedDataSyncId = dataSyncId?.takeIf { it.isNotBlank() }
-                ?: selectedAccount?.dataSyncId
+            val resolvedDataSyncId = AuthValidation.normalizeDataSyncId(selectedAccount?.dataSyncId)
+                ?: normalizedDataSyncId
             val resolvedPageId = selectedAccount?.pageId
 
             val finalSession = AccountSession(
@@ -244,6 +257,18 @@ class InnerTubeMusicRepository(context: Context) {
             )
         }
     }
+
+    private suspend fun extractSafeApiError(response: HttpResponse): String? = runCatching {
+        val text = response.bodyAsText()
+        if (text.isBlank()) return@runCatching null
+        val root = json.parseToJsonElement(text)
+        val errorObj = (root as? kotlinx.serialization.json.JsonObject)?.get("error")
+            as? kotlinx.serialization.json.JsonObject
+        val status = (errorObj?.get("status") as? kotlinx.serialization.json.JsonPrimitive)?.content
+        val msg = (errorObj?.get("message") as? kotlinx.serialization.json.JsonPrimitive)?.content
+        val combined = listOfNotNull(status, msg).joinToString(" - ").take(120)
+        combined.takeIf { it.isNotBlank() }
+    }.getOrNull()
 
     suspend fun refreshAccountIfSignedIn() = withContext(Dispatchers.IO) {
         val current = activeSession ?: return@withContext
@@ -298,7 +323,7 @@ class InnerTubeMusicRepository(context: Context) {
         _accountState.update { it.copy(isAuthenticating = true, errorMessage = null) }
         runCatching {
             val updated = current.copy(
-                dataSyncId = option.dataSyncId ?: current.dataSyncId,
+                dataSyncId = AuthValidation.normalizeDataSyncId(option.dataSyncId) ?: current.dataSyncId,
                 pageId = option.pageId,
                 accountName = option.name,
                 channelHandle = option.channelHandle,
@@ -777,7 +802,6 @@ class InnerTubeMusicRepository(context: Context) {
                     ?.mapNotNull { it.toMediaCardItem() }
                     ?.take(18)
                     .orEmpty()
-                    .ifEmpty { SampleCatalog.defaultDiscoverFeed().moodsAndGenres }
 
                 val chartSections = chartsPage?.sections
                     ?.mapNotNull { it.toFeedSection() }

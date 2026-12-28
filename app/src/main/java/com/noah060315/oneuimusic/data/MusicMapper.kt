@@ -35,7 +35,7 @@ object MusicMapper {
         val mappedChips = if (page.chips.isNotEmpty()) {
             mapMoodChips(page.chips)
         } else {
-            preservedChips?.takeIf { it.isNotEmpty() } ?: SampleCatalog.defaultChips
+            preservedChips.orEmpty()
         }
 
         val sections = page.sections.filter { it.items.isNotEmpty() }
@@ -68,25 +68,23 @@ object MusicMapper {
             .orEmpty()
 
         val listenAgainItems = listenAgainSection?.items
-            ?.mapNotNull { it.toMediaCardItem(defaultBadge = "Hi-Res") }
+            ?.mapNotNull { it.toMediaCardItem(defaultBadge = null) }
             ?.distinctBy { it.id }
             ?.take(16)
             .orEmpty()
-            .ifEmpty { SampleCatalog.defaultListenAgain }
 
         val mixedItems = mixedSection?.items
-            ?.mapNotNull { it.toMediaCardItem(defaultBadge = "Daily Mix") }
+            ?.mapNotNull { it.toMediaCardItem(defaultBadge = null) }
             ?.distinctBy { it.id }
             ?.take(10)
             .orEmpty()
-            .ifEmpty { SampleCatalog.defaultMixedForYou }
 
         val extraSections = sections
             .filter { it !== quickPicksSection && it !== listenAgainSection && it !== mixedSection }
             .mapNotNull { section -> section.toFeedSection(detectStyle = true) }
 
         return HomeFeedData(
-            banners = SampleCatalog.defaultBanners,
+            banners = emptyList(),
             chips = mappedChips,
             quickPicksTitle = quickPicksSection?.title?.takeIf { it.isNotBlank() } ?: "Quick picks",
             quickPicks = quickPicksItems,

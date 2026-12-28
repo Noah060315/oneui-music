@@ -1,7 +1,9 @@
 package com.noah060315.oneuimusic.player
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -9,10 +11,17 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioOffloadSupportProvider
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -23,8 +32,8 @@ import com.noah060315.oneuimusic.data.model.Track
 
 /**
  * In-process bridge exposing the active Media3 [ExoPlayer] hosted inside [PlaybackService]
- * so custom `Direct` headers, `HlsMediaSource`, and `SabrDataSource` can be loaded while
- * preserving full Android `MediaSession` lockscreen/notification integration.
+ * so local `content://` tracks, custom `Direct` headers, `HlsMediaSource`, and `SabrDataSource`
+ * all play through system platform decoders with direct multichannel / Spatial / Atmos routing.
  */
 object PlaybackEngineBridge {
     @Volatile
@@ -40,6 +49,35 @@ object PlaybackEngineBridge {
     var onBufferingChanged: ((Boolean) -> Unit)? = null
 
     @OptIn(UnstableApi::class)
+    fun playLocal(
+        context: Context,
+        player: ExoPlayer,
+        track: Track,
+        startPositionMs: Long = 0L,
+    ) {
+        val localUri = track.localUri ?: return
+        val metadata = MediaMetadata.Builder()
+            .setTitle(track.title)
+            .setArtist(track.artist)
+            .setAlbumTitle(track.album)
+            .setArtworkUri(track.thumbnailUrl?.let(Uri::parse))
+            .build()
+
+        val item = MediaItem.Builder()
+            .setMediaId(track.id)
+            .setUri(Uri.parse(localUri))
+            .setMimeType(track.mimeType)
+            .setMediaMetadata(metadata)
+            .build()
+
+        val factory = DefaultDataSource.Factory(context.applicationContext)
+        val source = ProgressiveMediaSource.Factory(factory).createMediaSource(item)
+        player.setMediaSource(source, startPositionMs)
+        player.prepare()
+        player.playWhenReady = true
+    }
+
+    @OptIn(UnstableApi::class)
     fun playStream(
         player: ExoPlayer,
         track: Track,
@@ -50,7 +88,7 @@ object PlaybackEngineBridge {
             .setTitle(track.title)
             .setArtist(track.artist)
             .setAlbumTitle(track.album)
-            .setArtworkUri(track.thumbnailUrl?.let { android.net.Uri.parse(it) })
+            .setArtworkUri(track.thumbnailUrl?.let(Uri::parse))
             .build()
 
         val source = when (playable) {
@@ -122,16 +160,47 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
 
+        // Always route through platform/system decoders so built-in Samsung audio paths
+        // (direct multichannel, Dolby Atmos, 360 Audio / Spatializer for Galaxy Buds) stay active.
+        val renderersFactory = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): AudioSink = DefaultAudioSink.Builder(context)
+                .setEnableFloatOutput(true)
+                .setEnableAudioTrackPlaybackParams(true)
+                .setAudioOffloadSupportProvider(DefaultAudioOffloadSupportProvider(context))
+                .build()
+        }.apply {
+            setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+            setMediaCodecSelector(MediaCodecSelector.DEFAULT)
+            setEnableDecoderFallback(true)
+            setEnableAudioFloatOutput(true)
+            setEnableAudioTrackPlaybackParams(true)
+        }
+
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .setSpatializationBehavior(C.SPATIALIZATION_BEHAVIOR_AUTO)
             .build()
 
-        val player = ExoPlayer.Builder(this)
+        val player = ExoPlayer.Builder(this, renderersFactory)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
             .apply {
+                val offloadPrefs = TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                    .setAudioOffloadMode(
+                        TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED,
+                    )
+                    .setIsGaplessSupportRequired(true)
+                    .build()
+                trackSelectionParameters = trackSelectionParameters
+                    .buildUpon()
+                    .setAudioOffloadPreferences(offloadPrefs)
+                    .build()
                 addListener(playerListener)
             }
 

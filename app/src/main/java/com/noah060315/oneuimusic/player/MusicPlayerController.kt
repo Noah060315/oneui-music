@@ -13,9 +13,9 @@ import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.metrolist.innertubex.extraction.PlayableStream
 import com.noah060315.oneuimusic.data.InnerTubeMusicRepository
-import com.noah060315.oneuimusic.data.SampleCatalog
 import com.noah060315.oneuimusic.data.SongVersionFilter
 import com.noah060315.oneuimusic.data.UserPreferencesRepository
+import com.noah060315.oneuimusic.data.model.AudioStreamInfo
 import com.noah060315.oneuimusic.data.model.LyricsState
 import com.noah060315.oneuimusic.data.model.MediaCardItem
 import com.noah060315.oneuimusic.data.model.MediaKind
@@ -48,6 +48,8 @@ data class PlayerUiState(
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val audioFormatBadge: String = "",
+    val audioStreamInfo: AudioStreamInfo = AudioStreamInfo(),
+    val audioRoute: AudioRouteStatus = AudioRouteStatus(),
     val errorMessage: String? = null,
     val lyrics: LyricsState = LyricsState(),
 ) {
@@ -56,17 +58,19 @@ data class PlayerUiState(
 }
 
 /**
- * Coordinates stream extraction (`InnerTubeX`), queue navigation (`QueueManager`),
- * background playback (`PlaybackService` + `MediaController`), lyrics, and smooth progress updates.
+ * Coordinates stream extraction (`InnerTubeX`), local `MediaStore` playback, hardware audio route
+ * detection, queue navigation (`QueueManager`), background playback (`PlaybackService` +
+ * `MediaController`), lyrics, and smooth progress updates.
  */
 @OptIn(UnstableApi::class)
 class MusicPlayerController(
     private val context: Context,
     private val repository: InnerTubeMusicRepository,
     private val preferencesRepository: UserPreferencesRepository,
+    private val audioRouteMonitor: AudioRouteMonitor,
     private val scope: CoroutineScope,
 ) {
-    private val _state = MutableStateFlow(PlayerUiState())
+    private val _state = MutableStateFlow(PlayerUiState(audioRoute = audioRouteMonitor.status.value))
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
 
     private val playbackReporter = PlaybackReporter(
@@ -75,6 +79,7 @@ class MusicPlayerController(
     )
     private var activePlayable: PlayableStream? = null
     private var activePlaylistId: String? = null
+    private var lastBaseFormatLabel: String = ""
     private var excludedClientsForCurrent = mutableSetOf<String>()
     private var retryCountForCurrent = 0
     private var resolveJob: Job? = null
@@ -84,6 +89,21 @@ class MusicPlayerController(
 
     init {
         bindBridgeCallbacks()
+        scope.launch {
+            audioRouteMonitor.status.collect { route ->
+                _state.update { current ->
+                    val updatedBadge = if (current.currentTrack != null) {
+                        AudioRouteClassifier.combineFormatBadge(
+                            baseFormat = lastBaseFormatLabel.ifBlank { current.currentTrack.qualityLabel },
+                            route = route,
+                        )
+                    } else {
+                        current.audioFormatBadge
+                    }
+                    current.copy(audioRoute = route, audioFormatBadge = updatedBadge)
+                }
+            }
+        }
     }
 
     fun bindBridgeCallbacks() {
@@ -205,9 +225,12 @@ class MusicPlayerController(
     ) {
         playbackReporter.flushFinal(_state.value.positionMs)
         resolveJob?.cancel()
+        lyricsJob?.cancel()
         excludedClientsForCurrent.clear()
         retryCountForCurrent = 0
-        activePlaylistId = playlistId ?: activePlaylistId.takeIf { queue.isEmpty() }
+        activePlayable = null
+        activePlaylistId = if (track.isLocal) null else (playlistId ?: activePlaylistId.takeIf { queue.isEmpty() })
+        lastBaseFormatLabel = track.qualityLabel
 
         val normalizedQueue = if (queue.isNotEmpty()) {
             if (queue.any { it.id == track.id }) queue else listOf(track) + queue
@@ -216,6 +239,10 @@ class MusicPlayerController(
             if (currentQueue.any { it.id == track.id }) currentQueue else listOf(track)
         }
         val targetIndex = normalizedQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        val combinedBadge = AudioRouteClassifier.combineFormatBadge(
+            baseFormat = track.qualityLabel,
+            route = audioRouteMonitor.status.value,
+        )
 
         _state.update {
             it.copy(
@@ -226,13 +253,41 @@ class MusicPlayerController(
                 durationMs = (track.durationSeconds ?: 0).toLong() * 1000L,
                 queue = normalizedQueue,
                 currentIndex = targetIndex,
-                audioFormatBadge = track.qualityLabel,
+                audioFormatBadge = combinedBadge,
+                audioStreamInfo = AudioStreamInfo(
+                    formatLabel = track.qualityLabel,
+                    mimeType = track.mimeType,
+                    container = parseContainer(track.mimeType),
+                    protocol = if (track.isLocal) "Local file" else "Streaming",
+                    sourceLabel = if (track.isLocal) "On this device" else "YouTube Music",
+                ),
+                audioRoute = audioRouteMonitor.status.value,
                 errorMessage = null,
-                lyrics = LyricsState(isLoading = true),
+                lyrics = if (track.isLocal) LyricsState() else LyricsState(isLoading = true),
             )
         }
 
         scope.launch { preferencesRepository.recordRecent(track) }
+
+        if (track.isLocal) {
+            resolveJob = scope.launch {
+                val player = awaitPlayer()
+                if (player == null) {
+                    _state.update {
+                        it.copy(isBuffering = false, errorMessage = "Audio engine unavailable")
+                    }
+                    return@launch
+                }
+                withContext(Dispatchers.Main.immediate) {
+                    PlaybackEngineBridge.playLocal(context, player, track, startPositionMs)
+                }
+                _state.update {
+                    it.copy(errorMessage = null)
+                }
+            }
+            return
+        }
+
         loadLyricsForVideo(track.id)
 
         val currentPlaylistId = activePlaylistId
@@ -296,7 +351,10 @@ class MusicPlayerController(
             )
             activePlayable = playable
 
-            val formatLabel = buildFormatBadge(playable)
+            val baseFormat = buildFormatBadge(playable)
+            lastBaseFormatLabel = baseFormat
+            val route = audioRouteMonitor.status.value
+            val formatLabel = AudioRouteClassifier.combineFormatBadge(baseFormat, route)
             val player = awaitPlayer()
             if (player == null) {
                 _state.update {
@@ -316,10 +374,13 @@ class MusicPlayerController(
                 startPositionMs = startPositionMs,
             )
 
+            val streamInfo = buildStreamInfo(playable, baseFormat)
             _state.update {
                 it.copy(
                     audioFormatBadge = formatLabel,
-                    currentTrack = it.currentTrack?.copy(qualityLabel = formatLabel),
+                    audioStreamInfo = streamInfo,
+                    audioRoute = route,
+                    currentTrack = it.currentTrack?.copy(qualityLabel = baseFormat),
                     errorMessage = null,
                 )
             }
@@ -336,6 +397,46 @@ class MusicPlayerController(
         }
     }
 
+    private fun parseContainer(mimeType: String?): String? {
+        val raw = mimeType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        return when {
+            raw.isEmpty() -> null
+            raw.contains("webm") -> "WebM"
+            raw.contains("mp4") || raw.contains("m4a") -> "MP4 / M4A"
+            raw.contains("mpeg") -> "MP3"
+            raw.contains("flac") -> "FLAC"
+            raw.contains("ogg") -> "Ogg"
+            raw.contains("wav") || raw.contains("x-wav") -> "WAV"
+            raw.contains("aac") -> "AAC"
+            else -> raw.substringAfter('/').uppercase()
+        }
+    }
+
+    private fun buildStreamInfo(playable: PlayableStream, baseFormat: String): AudioStreamInfo {
+        val stream = playable.stream
+        val protocol = when (playable) {
+            is PlayableStream.Sabr -> "SABR adaptive"
+            is PlayableStream.Hls -> "HLS live"
+            is PlayableStream.Direct -> "Direct HTTP"
+            else -> "Streaming"
+        }
+        return AudioStreamInfo(
+            formatLabel = baseFormat,
+            codec = stream.codecs?.takeIf { it.isNotBlank() },
+            container = parseContainer(stream.mimeType),
+            mimeType = stream.mimeType?.takeIf { it.isNotBlank() },
+            bitrateKbps = stream.bitrate?.div(1000)?.takeIf { it > 0 },
+            sampleRateHz = stream.sampleRate?.takeIf { it > 0 },
+            channelCount = null,
+            loudnessDb = stream.loudnessDb ?: stream.perceptualLoudnessDb,
+            contentLengthBytes = stream.contentLengthBytes?.takeIf { it > 0L },
+            itag = stream.itag.takeIf { it > 0 },
+            protocol = protocol,
+            sourceLabel = "YouTube Music",
+            clientName = stream.clientName?.takeIf { it.isNotBlank() },
+        )
+    }
+
     private fun buildFormatBadge(playable: PlayableStream): String {
         val stream = playable.stream
         val codec = stream.codecs?.lowercase().orEmpty()
@@ -348,7 +449,7 @@ class MusicPlayerController(
             bitrateKbps != null && bitrateKbps >= 192 -> "Hi-Res"
             playable is PlayableStream.Sabr -> "SABR Audio"
             playable is PlayableStream.Hls -> "HLS Live"
-            else -> "Lossless"
+            else -> "System Audio"
         }
     }
 
@@ -356,7 +457,7 @@ class MusicPlayerController(
         val current = _state.value
         val activeTrack = current.currentTrack
         val playable = activePlayable
-        if (activeTrack != null && playable != null && retryCountForCurrent < 2) {
+        if (activeTrack != null && !activeTrack.isLocal && playable != null && retryCountForCurrent < 2) {
             retryCountForCurrent++
             excludedClientsForCurrent += playable.stream.profileId
             resolveJob?.cancel()
@@ -418,7 +519,9 @@ class MusicPlayerController(
         val current = _state.value
         val activeTrack = current.currentTrack ?: return
         val clamped = positionMs.coerceIn(0L, current.durationMs.coerceAtLeast(1L))
-        playbackReporter.onSeek(fromPositionMs = current.positionMs, toPositionMs = clamped)
+        if (!activeTrack.isLocal) {
+            playbackReporter.onSeek(fromPositionMs = current.positionMs, toPositionMs = clamped)
+        }
         _state.update { it.copy(positionMs = clamped) }
 
         val playable = activePlayable
@@ -448,6 +551,7 @@ class MusicPlayerController(
 
     fun loadLyricsForCurrent() {
         val activeTrack = _state.value.currentTrack ?: return
+        if (activeTrack.isLocal) return
         loadLyricsForVideo(activeTrack.id)
     }
 
@@ -495,8 +599,30 @@ class MusicPlayerController(
                 if (player != null) {
                     val pos = player.currentPosition.coerceAtLeast(0L)
                     val dur = player.duration.takeIf { it > 0L } ?: _state.value.durationMs
+                    val fmt = player.audioFormat
                     playbackReporter.onPositionUpdated(pos)
-                    _state.update { it.copy(positionMs = pos, durationMs = dur) }
+                    _state.update { current ->
+                        val enrichedInfo = if (fmt != null) {
+                            current.audioStreamInfo.copy(
+                                codec = current.audioStreamInfo.codec ?: fmt.codecs?.takeIf { it.isNotBlank() },
+                                mimeType = current.audioStreamInfo.mimeType ?: fmt.sampleMimeType?.takeIf { it.isNotBlank() },
+                                container = current.audioStreamInfo.container ?: parseContainer(fmt.sampleMimeType),
+                                bitrateKbps = current.audioStreamInfo.bitrateKbps
+                                    ?: fmt.bitrate.takeIf { it > 0 }?.div(1000),
+                                sampleRateHz = current.audioStreamInfo.sampleRateHz
+                                    ?: fmt.sampleRate.takeIf { it > 0 },
+                                channelCount = fmt.channelCount.takeIf { it > 0 }
+                                    ?: current.audioStreamInfo.channelCount,
+                            )
+                        } else {
+                            current.audioStreamInfo
+                        }
+                        current.copy(
+                            positionMs = pos,
+                            durationMs = dur,
+                            audioStreamInfo = enrichedInfo,
+                        )
+                    }
                 }
                 delay(250L)
             }

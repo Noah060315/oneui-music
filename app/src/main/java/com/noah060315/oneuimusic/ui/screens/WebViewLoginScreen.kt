@@ -32,6 +32,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -69,6 +70,13 @@ fun WebViewLoginScreen(
     var isCompleting by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var captureCompleted by remember { mutableStateOf(false) }
+
+    LaunchedEffect(errorMessage, isAuthenticating) {
+        if (!isAuthenticating && !errorMessage.isNullOrBlank()) {
+            isCompleting = false
+            captureCompleted = false
+        }
+    }
 
     BackHandler(onBack = onBackClick)
 
@@ -316,7 +324,7 @@ private fun maybeCaptureSession(
             runCatching {
                 val obj = org.json.JSONObject(jsonText)
                 visitorData = obj.optString("v").takeIf { it.isNotBlank() && it != "null" }
-                dataSyncId = obj.optString("d").takeIf { it.isNotBlank() && it != "null" }
+                dataSyncId = AuthValidation.normalizeDataSyncId(obj.optString("d"))
                 val idx = obj.optString("u").trim()
                 if (idx.isNotEmpty() && idx.all { it.isDigit() }) {
                     authUser = idx

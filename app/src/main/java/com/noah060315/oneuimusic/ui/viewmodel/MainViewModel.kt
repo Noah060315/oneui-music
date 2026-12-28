@@ -4,9 +4,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.metrolist.innertubex.pages.SearchFilter
+import com.noah060315.oneuimusic.data.FeedCacheStore
 import com.noah060315.oneuimusic.data.HomeRowOrganizer
 import com.noah060315.oneuimusic.data.InnerTubeMusicRepository
-import com.noah060315.oneuimusic.data.SampleCatalog
+import com.noah060315.oneuimusic.data.LocalLibraryState
+import com.noah060315.oneuimusic.data.LocalMusicRepository
+import com.noah060315.oneuimusic.data.NetworkMonitor
 import com.noah060315.oneuimusic.data.UserPreferences
 import com.noah060315.oneuimusic.data.UserPreferencesRepository
 import com.noah060315.oneuimusic.data.model.AccountOption
@@ -36,13 +39,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class HomeUiState(
-    val feed: HomeFeedData = SampleCatalog.defaultHomeFeed(),
-    val selectedChipId: String = SampleCatalog.defaultChips.first().id,
+    val feed: HomeFeedData = HomeFeedData.empty(),
+    val selectedChipId: String = "",
     val isRefreshing: Boolean = false,
 )
 
 data class DiscoverUiState(
-    val feed: DiscoverFeedData = SampleCatalog.defaultDiscoverFeed(),
+    val feed: DiscoverFeedData = DiscoverFeedData.empty(),
     val isLoading: Boolean = false,
 )
 
@@ -65,16 +68,24 @@ class MainViewModel(
     private val repository: InnerTubeMusicRepository,
     private val preferencesRepository: UserPreferencesRepository,
     private val playerController: MusicPlayerController,
+    private val feedCacheStore: FeedCacheStore,
+    private val networkMonitor: NetworkMonitor,
+    private val localMusicRepository: LocalMusicRepository,
 ) : ViewModel() {
 
     val playerState: StateFlow<PlayerUiState> = playerController.state
     val accountState: StateFlow<AccountState> = repository.accountState
+    val isOnline: StateFlow<Boolean> = networkMonitor.isOnline
+    val localLibraryState: StateFlow<LocalLibraryState> = localMusicRepository.state
 
     val preferences: StateFlow<UserPreferences> = preferencesRepository.preferences.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = UserPreferences(),
     )
+
+    private val initialHomeCache: HomeFeedData = feedCacheStore.loadHome() ?: HomeFeedData.empty()
+    private val initialDiscoverCache: DiscoverFeedData = feedCacheStore.loadDiscover() ?: DiscoverFeedData.empty()
 
     private val _selectedTab = MutableStateFlow(MainTab.HOME)
     val selectedTab: StateFlow<MainTab> = _selectedTab.asStateFlow()
@@ -88,10 +99,21 @@ class MainViewModel(
     private val _isNowPlayingOpen = MutableStateFlow(false)
     val isNowPlayingOpen: StateFlow<Boolean> = _isNowPlayingOpen.asStateFlow()
 
-    private val _homeState = MutableStateFlow(HomeUiState())
+    private val _homeState = MutableStateFlow(
+        HomeUiState(
+            feed = initialHomeCache,
+            selectedChipId = initialHomeCache.chips.firstOrNull()?.id.orEmpty(),
+            isRefreshing = false,
+        ),
+    )
     val homeState: StateFlow<HomeUiState> = _homeState.asStateFlow()
 
-    private val _discoverState = MutableStateFlow(DiscoverUiState())
+    private val _discoverState = MutableStateFlow(
+        DiscoverUiState(
+            feed = initialDiscoverCache,
+            isLoading = false,
+        ),
+    )
     val discoverState: StateFlow<DiscoverUiState> = _discoverState.asStateFlow()
 
     private val _searchState = MutableStateFlow(SearchUiState())
@@ -115,10 +137,29 @@ class MainViewModel(
     private var discoverLoaded = false
 
     init {
-        refreshHome()
-        if (repository.accountState.value.isSignedIn) {
-            viewModelScope.launch {
-                repository.refreshAccountIfSignedIn()
+        if (networkMonitor.isOnline.value) {
+            refreshHome()
+            if (repository.accountState.value.isSignedIn) {
+                viewModelScope.launch {
+                    repository.refreshAccountIfSignedIn()
+                }
+            }
+        }
+        viewModelScope.launch {
+            localMusicRepository.refresh()
+        }
+        viewModelScope.launch {
+            var wasOnline = networkMonitor.isOnline.value
+            networkMonitor.isOnline.collect { online ->
+                if (online && !wasOnline) {
+                    if (!_homeState.value.feed.hasContent || !_homeState.value.feed.isLive) {
+                        refreshHome()
+                    }
+                    if (_selectedTab.value == MainTab.DISCOVER && !discoverLoaded) {
+                        loadDiscover()
+                    }
+                }
+                wasOnline = online
             }
         }
     }
@@ -250,6 +291,59 @@ class MainViewModel(
                 tracks = tracks,
                 kind = MediaKind.PLAYLIST,
             ),
+        )
+    }
+
+    fun onLocalAudioPermissionResult(granted: Boolean, openLibraryAfter: Boolean = false) {
+        viewModelScope.launch {
+            localMusicRepository.refresh()
+            if (granted) {
+                if (openLibraryAfter) {
+                    showOfflineLibraryDetail()
+                }
+            } else {
+                showStatus("Audio access is needed to show music on this device")
+            }
+        }
+    }
+
+    fun refreshLocalLibrary() {
+        viewModelScope.launch {
+            localMusicRepository.refresh()
+        }
+    }
+
+    fun openOfflineLibrary() {
+        viewModelScope.launch {
+            localMusicRepository.refresh()
+            showOfflineLibraryDetail()
+        }
+    }
+
+    private fun showOfflineLibraryDetail() {
+        val localState = localMusicRepository.state.value
+        val tracks = localState.tracks
+        val subtitle = when {
+            !localState.hasPermission -> "Audio permission required"
+            tracks.isEmpty() -> "No audio files found on this device"
+            tracks.size == 1 -> "1 song • On this device"
+            else -> "${tracks.size} songs • On this device"
+        }
+        _isSearchOpen.value = false
+        _isLoginOpen.value = false
+        _detailState.value = DetailUiState(
+            isVisible = true,
+            isLoading = localState.isLoading,
+            data = DetailPageData(
+                id = "offline_local",
+                title = "On this device",
+                subtitle = subtitle,
+                description = "Plays offline using system decoders",
+                thumbnailUrl = tracks.firstOrNull()?.thumbnailUrl,
+                tracks = tracks,
+                kind = MediaKind.PLAYLIST,
+            ),
+            errorMessage = localState.errorMessage,
         )
     }
 
@@ -411,6 +505,13 @@ class MainViewModel(
 
     fun refreshHome(chip: MoodChip? = null) {
         loadMoreHomeJob?.cancel()
+        if (!networkMonitor.refreshNow()) {
+            _homeState.update { it.copy(isRefreshing = false) }
+            if (_homeState.value.feed.hasContent) {
+                showStatus("No network available — showing last loaded feed")
+            }
+            return
+        }
         viewModelScope.launch {
             _homeState.update { state ->
                 state.copy(
@@ -423,11 +524,15 @@ class MainViewModel(
                 fallbackQuery = chip?.fallbackQuery,
             )
             result.onSuccess { feed ->
+                if (feed.hasContent) {
+                    feedCacheStore.saveHome(feed)
+                }
                 _homeState.update { state ->
+                    val nextFeed = if (feed.hasContent) feed else state.feed
                     state.copy(
-                        feed = feed,
+                        feed = nextFeed,
                         isRefreshing = false,
-                        selectedChipId = chip?.id ?: feed.chips.firstOrNull()?.id ?: state.selectedChipId,
+                        selectedChipId = chip?.id ?: nextFeed.chips.firstOrNull()?.id ?: state.selectedChipId,
                     )
                 }
             }.onFailure {
@@ -439,6 +544,7 @@ class MainViewModel(
     fun loadMoreHome() {
         val currentFeed = _homeState.value.feed
         if (!currentFeed.hasMore || currentFeed.isLoadingMore) return
+        if (!networkMonitor.isOnline.value) return
         if (loadMoreHomeJob?.isActive == true) return
         loadMoreHomeJob = viewModelScope.launch {
             _homeState.update { state ->
@@ -446,6 +552,9 @@ class MainViewModel(
             }
             repository.loadHomeContinuation(currentFeed)
                 .onSuccess { updated ->
+                    if (updated.hasContent) {
+                        feedCacheStore.saveHome(updated)
+                    }
                     _homeState.update { state ->
                         state.copy(feed = updated.copy(isLoadingMore = false))
                     }
@@ -459,12 +568,24 @@ class MainViewModel(
     }
 
     fun loadDiscover() {
+        if (!networkMonitor.refreshNow()) {
+            _discoverState.update { it.copy(isLoading = false) }
+            return
+        }
         viewModelScope.launch {
             _discoverState.update { it.copy(isLoading = true) }
             repository.loadDiscover()
                 .onSuccess { feed ->
-                    discoverLoaded = true
-                    _discoverState.update { it.copy(feed = feed, isLoading = false) }
+                    discoverLoaded = feed.hasContent
+                    if (feed.hasContent) {
+                        feedCacheStore.saveDiscover(feed)
+                    }
+                    _discoverState.update { state ->
+                        state.copy(
+                            feed = if (feed.hasContent) feed else state.feed,
+                            isLoading = false,
+                        )
+                    }
                 }
                 .onFailure {
                     _discoverState.update { it.copy(isLoading = false) }
@@ -759,9 +880,18 @@ class MainViewModel(
         private val repository: InnerTubeMusicRepository,
         private val preferencesRepository: UserPreferencesRepository,
         private val playerController: MusicPlayerController,
+        private val feedCacheStore: FeedCacheStore,
+        private val networkMonitor: NetworkMonitor,
+        private val localMusicRepository: LocalMusicRepository,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            MainViewModel(repository, preferencesRepository, playerController) as T
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = MainViewModel(
+            repository = repository,
+            preferencesRepository = preferencesRepository,
+            playerController = playerController,
+            feedCacheStore = feedCacheStore,
+            networkMonitor = networkMonitor,
+            localMusicRepository = localMusicRepository,
+        ) as T
     }
 }
