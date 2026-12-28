@@ -31,6 +31,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.noah060315.oneuimusic.data.HomeRowOrganizer
+import com.noah060315.oneuimusic.data.model.MediaKind
+import com.noah060315.oneuimusic.ui.components.HomeRowOrderSheet
 import com.noah060315.oneuimusic.ui.components.MainTab
 import com.noah060315.oneuimusic.ui.components.OneUiFloatingBottomNav
 import com.noah060315.oneuimusic.ui.components.OneUiMiniPlayer
@@ -65,6 +68,8 @@ fun MainScreen(
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
     val accountState by viewModel.accountState.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+    val dislikedIds by viewModel.dislikedIds.collectAsStateWithLifecycle()
+    val isRowOrderSheetOpen by viewModel.isRowOrderSheetOpen.collectAsStateWithLifecycle()
 
     BackHandler(
         enabled = isNowPlayingOpen || isLoginOpen || detailState.isVisible || isSearchOpen || selectedTab != MainTab.HOME,
@@ -93,6 +98,12 @@ fun MainScreen(
             )
             detailState.isVisible -> {
                 val detailId = detailState.data?.id?.removePrefix("VL")
+                val playbackPlaylistId = detailId?.takeIf {
+                    detailState.data?.kind == MediaKind.PLAYLIST &&
+                        !it.startsWith("section_") &&
+                        it != "local_liked" &&
+                        it != "history"
+                }
                 DetailScreen(
                     detail = detailState.data,
                     isLoading = detailState.isLoading,
@@ -102,9 +113,11 @@ fun MainScreen(
                     isSavedPlaylist = detailId != null && detailId in accountState.library.savedPlaylistIds,
                     isSubscribedArtist = detailId != null && detailId in accountState.library.subscribedArtistIds,
                     onBackClick = viewModel::closeDetail,
-                    onPlayAll = { tracks -> if (tracks.isNotEmpty()) viewModel.playTrack(tracks.first(), tracks) },
-                    onShufflePlay = viewModel::playShuffled,
-                    onTrackClick = viewModel::playTrack,
+                    onPlayAll = { tracks ->
+                        if (tracks.isNotEmpty()) viewModel.playTrack(tracks.first(), tracks, playbackPlaylistId)
+                    },
+                    onShufflePlay = { tracks -> viewModel.playShuffled(tracks, playbackPlaylistId) },
+                    onTrackClick = { track, queue -> viewModel.playTrack(track, queue, playbackPlaylistId) },
                     onToggleSavePlaylist = viewModel::toggleSaveDetailPlaylist,
                     onToggleSubscribeArtist = viewModel::toggleSubscribeDetailArtist,
                     onRenamePlaylist = viewModel::renameCurrentPlaylist,
@@ -142,12 +155,18 @@ fun MainScreen(
                         isRefreshing = homeState.isRefreshing,
                         currentPlayingTrackId = playerState.currentTrack.id.takeIf { !playerState.isPreviewTrack },
                         isPlaying = playerState.isPlaying,
+                        songVersionsOnly = preferences.songVersionsOnly,
+                        homeRowOrderMode = preferences.homeRowOrderMode,
+                        homeRowOrder = preferences.homeRowOrder,
                         onSearchClick = { viewModel.openSearch() },
+                        onOpenRowOrder = viewModel::openRowOrderSheet,
                         onBannerClick = viewModel::onBannerClick,
                         onChipClick = { chip -> viewModel.refreshHome(chip) },
                         onCardClick = viewModel::onCardClick,
                         onPlayCard = viewModel::playCard,
                         onSectionMoreClick = viewModel::onSectionMoreClick,
+                        onRefresh = { viewModel.refreshHome() },
+                        onLoadMore = viewModel::loadMoreHome,
                     )
                     MainTab.DISCOVER -> DiscoverScreen(
                         feed = discoverState.feed,
@@ -172,6 +191,8 @@ fun MainScreen(
                         onCreatePlaylist = { title -> viewModel.createPlaylist(title) },
                         onSelectTheme = viewModel::setThemeMode,
                         onSelectAudioQuality = viewModel::setAudioQuality,
+                        onToggleSongVersionsOnly = viewModel::setSongVersionsOnly,
+                        onOpenHomeRowOrder = viewModel::openRowOrderSheet,
                         onPrewarmClick = viewModel::prewarmEngine,
                         onPlayTrack = viewModel::playTrack,
                     )
@@ -277,9 +298,11 @@ fun MainScreen(
             } else {
                 preferences.likedTracks.any { it.id == playerState.currentTrack.id }
             }
+            val isDisliked = playerState.currentTrack.id in dislikedIds
             NowPlayingSheet(
                 playerState = playerState,
                 isLiked = isLiked,
+                isDisliked = isDisliked,
                 isSignedIn = accountState.isSignedIn,
                 playlists = accountState.library.playlists,
                 onDismiss = viewModel::closeNowPlaying,
@@ -290,9 +313,27 @@ fun MainScreen(
                 onToggleShuffle = viewModel::toggleShuffle,
                 onCycleRepeat = viewModel::cycleRepeatMode,
                 onToggleLike = viewModel::toggleLikeCurrent,
+                onToggleDislike = viewModel::dislikeCurrentTrack,
                 onAddToPlaylist = viewModel::addTrackToPlaylist,
                 onCreatePlaylistWithTrack = { title, track -> viewModel.createPlaylist(title, track.id) },
                 onSelectQueueTrack = { track -> viewModel.playTrack(track, playerState.queue) },
+            )
+        }
+
+        if (isRowOrderSheetOpen) {
+            val orderedRows = HomeRowOrganizer.orderedRows(
+                feed = homeState.feed,
+                mode = preferences.homeRowOrderMode,
+                manualOrder = preferences.homeRowOrder,
+                songVersionsOnly = preferences.songVersionsOnly,
+            )
+            HomeRowOrderSheet(
+                mode = preferences.homeRowOrderMode,
+                rows = orderedRows,
+                onSelectMode = viewModel::setHomeRowOrderMode,
+                onMoveRow = viewModel::moveHomeRow,
+                onResetOrder = viewModel::resetHomeRowOrder,
+                onDismiss = viewModel::closeRowOrderSheet,
             )
         }
     }

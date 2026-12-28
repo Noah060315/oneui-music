@@ -17,6 +17,8 @@ import com.noah060315.oneuimusic.data.model.MediaKind
 import com.noah060315.oneuimusic.data.model.MoodChip
 import com.noah060315.oneuimusic.data.model.Track
 
+import com.noah060315.oneuimusic.data.model.HomeShelfStyle
+
 /**
  * Pure mapper functions converting `innertubex` parsed pages into UI models.
  */
@@ -37,45 +39,111 @@ object MusicMapper {
         }
 
         val sections = page.sections.filter { it.items.isNotEmpty() }
+
+        val quickPicksSection = sections.firstOrNull { section ->
+            val t = section.title.orEmpty()
+            (t.contains("quick pick", ignoreCase = true) || t.contains("start radio", ignoreCase = true)) &&
+                section.items.any { it is SongItem }
+        }
+
         val listenAgainSection = sections.firstOrNull { section ->
-            section.title?.contains("listen", ignoreCase = true) == true ||
-                section.title?.contains("quick", ignoreCase = true) == true ||
-                section.title?.contains("again", ignoreCase = true) == true
-        } ?: sections.firstOrNull()
+            section !== quickPicksSection && (
+                section.title?.contains("listen", ignoreCase = true) == true ||
+                    section.title?.contains("again", ignoreCase = true) == true
+                )
+        } ?: sections.firstOrNull { it !== quickPicksSection }
 
         val mixedSection = sections.firstOrNull { section ->
-            section !== listenAgainSection && (
+            section !== quickPicksSection && section !== listenAgainSection && (
                 section.title?.contains("mix", ignoreCase = true) == true ||
                     section.title?.contains("for you", ignoreCase = true) == true ||
                     section.title?.contains("playlist", ignoreCase = true) == true
                 )
-        } ?: sections.firstOrNull { it !== listenAgainSection }
+        } ?: sections.firstOrNull { it !== quickPicksSection && it !== listenAgainSection }
+
+        val quickPicksItems = quickPicksSection?.items
+            ?.mapNotNull { it.toMediaCardItem(defaultBadge = null) }
+            ?.distinctBy { it.id }
+            ?.take(20)
+            .orEmpty()
 
         val listenAgainItems = listenAgainSection?.items
             ?.mapNotNull { it.toMediaCardItem(defaultBadge = "Hi-Res") }
             ?.distinctBy { it.id }
-            ?.take(12)
+            ?.take(16)
             .orEmpty()
             .ifEmpty { SampleCatalog.defaultListenAgain }
 
         val mixedItems = mixedSection?.items
             ?.mapNotNull { it.toMediaCardItem(defaultBadge = "Daily Mix") }
             ?.distinctBy { it.id }
-            ?.take(8)
+            ?.take(10)
             .orEmpty()
             .ifEmpty { SampleCatalog.defaultMixedForYou }
 
         val extraSections = sections
-            .filter { it !== listenAgainSection && it !== mixedSection }
-            .mapNotNull { section -> section.toFeedSection() }
+            .filter { it !== quickPicksSection && it !== listenAgainSection && it !== mixedSection }
+            .mapNotNull { section -> section.toFeedSection(detectStyle = true) }
 
         return HomeFeedData(
             banners = SampleCatalog.defaultBanners,
             chips = mappedChips,
+            quickPicksTitle = quickPicksSection?.title?.takeIf { it.isNotBlank() } ?: "Quick picks",
+            quickPicks = quickPicksItems,
             listenAgain = listenAgainItems,
             mixedForYou = mixedItems,
             extraSections = extraSections,
             isLive = sections.isNotEmpty(),
+            continuationToken = page.continuation?.token,
+            continuationVisitorData = page.continuation?.visitorData,
+            isLoadingMore = false,
+        )
+    }
+
+    /**
+     * Merges a `moreSections` continuation page from YouTube Music into the existing Home feed,
+     * promoting a late `"Quick picks"` shelf if missing and deduplicating repeated shelf titles.
+     */
+    fun mergeHomeContinuation(current: HomeFeedData, continuationPage: BrowsePage): HomeFeedData {
+        val incomingSections = continuationPage.sections.filter { it.items.isNotEmpty() }
+        var quickPicksTitle = current.quickPicksTitle
+        var quickPicks = current.quickPicks
+
+        val existingTitles = buildSet {
+            add("listen again")
+            add("mixed for you")
+            if (quickPicks.isNotEmpty()) add(quickPicksTitle.lowercase())
+            current.extraSections.forEach { add(it.title.lowercase()) }
+        }.toMutableSet()
+
+        val appended = mutableListOf<FeedSection>()
+        incomingSections.forEach { section ->
+            val rawTitle = section.title?.takeIf { it.isNotBlank() } ?: "Recommended"
+            if (quickPicks.isEmpty() &&
+                (rawTitle.contains("quick pick", ignoreCase = true) || rawTitle.contains("start radio", ignoreCase = true)) &&
+                section.items.any { it is SongItem }
+            ) {
+                quickPicksTitle = rawTitle
+                quickPicks = section.items
+                    .mapNotNull { it.toMediaCardItem(defaultBadge = null) }
+                    .distinctBy { it.id }
+                    .take(20)
+                existingTitles.add(rawTitle.lowercase())
+                return@forEach
+            }
+
+            if (existingTitles.add(rawTitle.lowercase())) {
+                section.toFeedSection(detectStyle = true)?.let(appended::add)
+            }
+        }
+
+        return current.copy(
+            quickPicksTitle = quickPicksTitle,
+            quickPicks = quickPicks,
+            extraSections = current.extraSections + appended,
+            continuationToken = continuationPage.continuation?.token,
+            continuationVisitorData = continuationPage.continuation?.visitorData,
+            isLoadingMore = false,
         )
     }
 
@@ -161,6 +229,7 @@ object MusicMapper {
             qualityLabel = defaultQuality,
             isDolbyAtmos = false,
             playlistSetVideoId = playlistSetVideoId,
+            musicVideoType = musicVideoType,
         )
     }
 
@@ -179,6 +248,7 @@ object MusicMapper {
                 browseId = null,
                 playlistId = null,
                 fallbackSearchQuery = "$title $artist",
+                musicVideoType = musicVideoType,
             )
         }
         is AlbumItem -> {
@@ -255,6 +325,7 @@ object MusicMapper {
             browseId = podcastId,
             playlistId = null,
             fallbackSearchQuery = title,
+            musicVideoType = "MUSIC_VIDEO_TYPE_PODCAST_EPISODE",
         )
         is PodcastItem -> MediaCardItem(
             id = "pod_$id",
@@ -270,14 +341,30 @@ object MusicMapper {
         )
     }
 
-    fun Section.toFeedSection(): FeedSection? {
+    fun Section.toFeedSection(detectStyle: Boolean = false): FeedSection? {
         val mapped = items.mapNotNull { it.toMediaCardItem() }.distinctBy { it.id }
         if (mapped.isEmpty()) return null
+        val sectionTitle = title?.takeIf { it.isNotBlank() } ?: "Recommended"
+        val songRatio = mapped.count { it.kind == MediaKind.SONG }.toFloat() / mapped.size.toFloat()
+        val style = if (detectStyle) {
+            when {
+                sectionTitle.contains("quick pick", ignoreCase = true) ||
+                    sectionTitle.contains("trending", ignoreCase = true) ||
+                    sectionTitle.contains("forgotten", ignoreCase = true) ||
+                    (songRatio >= 0.75f && mapped.size >= 8) -> HomeShelfStyle.COMPACT_GRID
+                sectionTitle.contains("from your library", ignoreCase = true) && songRatio >= 0.5f ->
+                    HomeShelfStyle.COMPACT_GRID
+                else -> HomeShelfStyle.CAROUSEL
+            }
+        } else {
+            HomeShelfStyle.CAROUSEL
+        }
         return FeedSection(
-            title = title?.takeIf { it.isNotBlank() } ?: "Recommended",
+            title = sectionTitle,
             items = mapped,
             moreBrowseId = more?.id?.takeIf { it.isNotBlank() },
             moreParams = more?.params,
+            style = style,
         )
     }
 

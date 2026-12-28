@@ -40,6 +40,8 @@ import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.ThumbDown
+import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -92,6 +94,7 @@ private enum class NowPlayingTab(val label: String) {
 fun NowPlayingSheet(
     playerState: PlayerUiState,
     isLiked: Boolean,
+    isDisliked: Boolean = false,
     isSignedIn: Boolean = false,
     playlists: List<MediaCardItem> = emptyList(),
     onDismiss: () -> Unit,
@@ -102,6 +105,7 @@ fun NowPlayingSheet(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleLike: () -> Unit,
+    onToggleDislike: () -> Unit = {},
     onAddToPlaylist: (String, Track) -> Unit = { _, _ -> },
     onCreatePlaylistWithTrack: (String, Track) -> Unit = { _, _ -> },
     onSelectQueueTrack: (Track) -> Unit,
@@ -341,6 +345,7 @@ fun NowPlayingSheet(
                     NowPlayingTab.PLAYER -> PlayerControlPane(
                         playerState = playerState,
                         isLiked = isLiked,
+                        isDisliked = isDisliked,
                         showAddToPlaylist = isSignedIn && !playerState.isPreviewTrack,
                         onTogglePlayPause = onTogglePlayPause,
                         onSkipNext = onSkipNext,
@@ -349,6 +354,7 @@ fun NowPlayingSheet(
                         onToggleShuffle = onToggleShuffle,
                         onCycleRepeat = onCycleRepeat,
                         onToggleLike = onToggleLike,
+                        onToggleDislike = onToggleDislike,
                         onOpenPlaylistPicker = { showPlaylistPicker = true },
                     )
                     NowPlayingTab.LYRICS -> LyricsPane(
@@ -369,6 +375,7 @@ fun NowPlayingSheet(
 private fun PlayerControlPane(
     playerState: PlayerUiState,
     isLiked: Boolean,
+    isDisliked: Boolean,
     showAddToPlaylist: Boolean,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
@@ -377,6 +384,7 @@ private fun PlayerControlPane(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleLike: () -> Unit,
+    onToggleDislike: () -> Unit,
     onOpenPlaylistPicker: () -> Unit,
 ) {
     val colors = OneUiTheme.colors
@@ -438,7 +446,7 @@ private fun PlayerControlPane(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(4.dp))
             if (showAddToPlaylist) {
                 Box(
                     modifier = Modifier
@@ -455,7 +463,25 @@ private fun PlayerControlPane(
                         imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
                         contentDescription = "Add to playlist",
                         tint = colors.onSurfaceLow,
-                        modifier = Modifier.size(26.dp),
+                        modifier = Modifier.size(25.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("now_playing_dislike_button")
+                        .oneUiRecoilClickable(
+                            scaleDown = OneUiMotion.RecoilButtonScale,
+                            shape = CircleShape,
+                            onClick = onToggleDislike,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (isDisliked) Icons.Rounded.ThumbDown else Icons.Outlined.ThumbDown,
+                        contentDescription = if (isDisliked) "Remove dislike" else "Dislike song",
+                        tint = if (isDisliked) colors.onSurfaceHighest else colors.onSurfaceLow,
+                        modifier = Modifier.size(22.dp),
                     )
                 }
             }

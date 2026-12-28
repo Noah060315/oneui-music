@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.metrolist.innertubex.pages.SearchFilter
+import com.noah060315.oneuimusic.data.HomeRowOrganizer
 import com.noah060315.oneuimusic.data.InnerTubeMusicRepository
 import com.noah060315.oneuimusic.data.SampleCatalog
 import com.noah060315.oneuimusic.data.UserPreferences
@@ -14,6 +15,7 @@ import com.noah060315.oneuimusic.data.model.DetailPageData
 import com.noah060315.oneuimusic.data.model.DiscoverFeedData
 import com.noah060315.oneuimusic.data.model.HeroBannerSlide
 import com.noah060315.oneuimusic.data.model.HomeFeedData
+import com.noah060315.oneuimusic.data.model.HomeRowOrderMode
 import com.noah060315.oneuimusic.data.model.MediaCardItem
 import com.noah060315.oneuimusic.data.model.MediaKind
 import com.noah060315.oneuimusic.data.model.MoodChip
@@ -101,8 +103,15 @@ class MainViewModel(
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
+    private val _dislikedIds = MutableStateFlow<Set<String>>(emptySet())
+    val dislikedIds: StateFlow<Set<String>> = _dislikedIds.asStateFlow()
+
+    private val _isRowOrderSheetOpen = MutableStateFlow(false)
+    val isRowOrderSheetOpen: StateFlow<Boolean> = _isRowOrderSheetOpen.asStateFlow()
+
     private var searchJob: Job? = null
     private var statusJob: Job? = null
+    private var loadMoreHomeJob: Job? = null
     private var discoverLoaded = false
 
     init {
@@ -399,6 +408,7 @@ class MainViewModel(
     }
 
     fun refreshHome(chip: MoodChip? = null) {
+        loadMoreHomeJob?.cancel()
         viewModelScope.launch {
             _homeState.update { state ->
                 state.copy(
@@ -421,6 +431,28 @@ class MainViewModel(
             }.onFailure {
                 _homeState.update { it.copy(isRefreshing = false) }
             }
+        }
+    }
+
+    fun loadMoreHome() {
+        val currentFeed = _homeState.value.feed
+        if (!currentFeed.hasMore || currentFeed.isLoadingMore) return
+        if (loadMoreHomeJob?.isActive == true) return
+        loadMoreHomeJob = viewModelScope.launch {
+            _homeState.update { state ->
+                state.copy(feed = state.feed.copy(isLoadingMore = true))
+            }
+            repository.loadHomeContinuation(currentFeed)
+                .onSuccess { updated ->
+                    _homeState.update { state ->
+                        state.copy(feed = updated.copy(isLoadingMore = false))
+                    }
+                }
+                .onFailure {
+                    _homeState.update { state ->
+                        state.copy(feed = state.feed.copy(isLoadingMore = false, continuationToken = null))
+                    }
+                }
         }
     }
 
@@ -472,7 +504,16 @@ class MainViewModel(
         }
     }
 
-    fun onSectionMoreClick(title: String, items: List<MediaCardItem>) {
+    fun onSectionMoreClick(
+        title: String,
+        items: List<MediaCardItem>,
+        moreBrowseId: String? = null,
+        moreParams: String? = null,
+    ) {
+        if (!moreBrowseId.isNullOrBlank()) {
+            openDetail { repository.loadBrowseSection(moreBrowseId, moreParams, title) }
+            return
+        }
         val tracks = items.mapNotNull { item ->
             item.videoId?.let { vid ->
                 Track(
@@ -550,7 +591,11 @@ class MainViewModel(
     private fun executeSearch(query: String, filter: SearchFilter?) {
         searchJob = viewModelScope.launch {
             _searchState.update { it.copy(isLoading = true, errorMessage = null) }
-            repository.search(query, filter)
+            repository.search(
+                query = query,
+                filter = filter,
+                songVersionsOnly = preferences.value.songVersionsOnly,
+            )
                 .onSuccess { items ->
                     _searchState.update { it.copy(results = items, isLoading = false) }
                 }
@@ -569,14 +614,14 @@ class MainViewModel(
         playerController.playMediaCard(item, fallbackQueue)
     }
 
-    fun playTrack(track: Track, queue: List<Track> = emptyList()) {
-        playerController.playTrack(track, queue)
+    fun playTrack(track: Track, queue: List<Track> = emptyList(), playlistId: String? = null) {
+        playerController.playTrack(track, queue, playlistId = playlistId)
     }
 
-    fun playShuffled(tracks: List<Track>) {
+    fun playShuffled(tracks: List<Track>, playlistId: String? = null) {
         if (tracks.isEmpty()) return
         val shuffled = tracks.shuffled()
-        playerController.playTrack(shuffled.first(), shuffled)
+        playerController.playTrack(shuffled.first(), shuffled, playlistId = playlistId)
     }
 
     fun togglePlayPause() = playerController.togglePlayPause()
@@ -595,12 +640,38 @@ class MainViewModel(
                 val isLiked = track.id in accountState.value.library.likedSongIds
                 val res = if (isLiked) repository.unlikeTrack(track) else repository.likeTrack(track)
                 res.onSuccess {
+                    if (!isLiked) {
+                        _dislikedIds.update { it - track.id }
+                    }
                     showStatus(if (isLiked) "Removed from Liked songs" else "Saved to Liked songs")
                 }.onFailure { err ->
                     showStatus(err.message ?: "Could not update like")
                 }
             } else {
                 preferencesRepository.toggleLiked(track)
+            }
+        }
+    }
+
+    fun dislikeCurrentTrack() {
+        val current = playerState.value
+        val track = current.currentTrack
+        if (current.isPreviewTrack || !accountState.value.isSignedIn) {
+            openLogin()
+            return
+        }
+        viewModelScope.launch {
+            val isDisliked = track.id in _dislikedIds.value
+            val res = if (isDisliked) {
+                repository.unlikeTrack(track)
+            } else {
+                repository.dislikeTrack(track)
+            }
+            res.onSuccess {
+                _dislikedIds.update { ids -> if (isDisliked) ids - track.id else ids + track.id }
+                showStatus(if (isDisliked) "Removed dislike" else "Noted — tuning your recommendations")
+            }.onFailure { err ->
+                showStatus(err.message ?: "Could not send feedback")
             }
         }
     }
@@ -614,6 +685,65 @@ class MainViewModel(
     fun setAudioQuality(quality: PreferredAudioQuality) {
         viewModelScope.launch {
             preferencesRepository.setAudioQuality(quality)
+        }
+    }
+
+    fun setSongVersionsOnly(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setSongVersionsOnly(enabled)
+            showStatus(
+                if (enabled) "Song versions only enabled" else "Song versions only disabled",
+            )
+            if (_isSearchOpen.value && _searchState.value.query.isNotBlank()) {
+                executeSearch(_searchState.value.query, _searchState.value.selectedFilter)
+            }
+        }
+    }
+
+    fun openRowOrderSheet() {
+        _isRowOrderSheetOpen.value = true
+    }
+
+    fun closeRowOrderSheet() {
+        _isRowOrderSheetOpen.value = false
+    }
+
+    fun setHomeRowOrderMode(mode: HomeRowOrderMode) {
+        viewModelScope.launch {
+            preferencesRepository.setHomeRowOrderMode(mode)
+            if (mode == HomeRowOrderMode.MANUAL && preferences.value.homeRowOrder.isEmpty()) {
+                val normalized = HomeRowOrganizer.normalizeManualOrder(
+                    feed = _homeState.value.feed,
+                    savedOrder = emptyList(),
+                    songVersionsOnly = preferences.value.songVersionsOnly,
+                )
+                preferencesRepository.setHomeRowOrder(normalized)
+            }
+        }
+    }
+
+    fun moveHomeRow(key: String, direction: Int) {
+        viewModelScope.launch {
+            val currentKeys = HomeRowOrganizer.normalizeManualOrder(
+                feed = _homeState.value.feed,
+                savedOrder = preferences.value.homeRowOrder,
+                songVersionsOnly = preferences.value.songVersionsOnly,
+            )
+            val reordered = HomeRowOrganizer.moveRow(currentKeys, key, direction)
+            preferencesRepository.setHomeRowOrderMode(HomeRowOrderMode.MANUAL)
+            preferencesRepository.setHomeRowOrder(reordered)
+        }
+    }
+
+    fun resetHomeRowOrder() {
+        viewModelScope.launch {
+            val defaultKeys = HomeRowOrganizer.normalizeManualOrder(
+                feed = _homeState.value.feed,
+                savedOrder = emptyList(),
+                songVersionsOnly = preferences.value.songVersionsOnly,
+            )
+            preferencesRepository.setHomeRowOrder(defaultKeys)
+            showStatus("Home row order reset")
         }
     }
 

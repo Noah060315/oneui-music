@@ -23,25 +23,39 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Reorder
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.noah060315.oneuimusic.data.HomeRowKind
+import com.noah060315.oneuimusic.data.HomeRowOrganizer
+import com.noah060315.oneuimusic.data.SongVersionFilter
 import com.noah060315.oneuimusic.data.model.FeedSection
 import com.noah060315.oneuimusic.data.model.HeroBannerSlide
 import com.noah060315.oneuimusic.data.model.HomeFeedData
+import com.noah060315.oneuimusic.data.model.HomeRowOrderMode
+import com.noah060315.oneuimusic.data.model.HomeShelfStyle
 import com.noah060315.oneuimusic.data.model.MediaCardItem
 import com.noah060315.oneuimusic.data.model.MoodChip
 import com.noah060315.oneuimusic.ui.components.ArtworkCard
@@ -55,14 +69,11 @@ import com.noah060315.oneuimusic.ui.theme.OneUiSpacing
 import com.noah060315.oneuimusic.ui.theme.OneUiTheme
 
 /**
- * Samsung Music Home Screen matching the attached reference screenshot:
- * - Bold `"Samsung Music"` header + right Search icon
- * - Animated 5-slide `HeroWaveBanner` (`"Your 2026 in Music"` + `1/5` pill)
- * - Mood filter chip row (`Energise` selected `#2D2D30` pill, `For you`, `Relax`, `Sleep`, ...)
- * - `"Listen again >"` horizontal carousel with full-width `148dp × 36dp` pill Play buttons
- * - `"Mixed for you >"` vertical rows with trailing `54dp × 34dp` pill Play buttons
- * - Additional live YouTube Music shelves below with bottom floating overlay clearance
+ * Samsung Music Home Screen combining One UI 8/9 design polish with full YouTube Music
+ * algorithmic sections (Quick picks 4-row grid, Listen again, Mixed for you, Trending,
+ * Forgotten favorites, Recommended albums, New releases, and infinite continuation loading).
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     feed: HomeFeedData,
@@ -70,197 +81,441 @@ fun HomeScreen(
     isRefreshing: Boolean,
     currentPlayingTrackId: String?,
     isPlaying: Boolean,
+    songVersionsOnly: Boolean = false,
+    homeRowOrderMode: HomeRowOrderMode = HomeRowOrderMode.AUTOMATIC,
+    homeRowOrder: List<String> = emptyList(),
     onSearchClick: () -> Unit,
+    onOpenRowOrder: () -> Unit = {},
     onBannerClick: (HeroBannerSlide) -> Unit,
     onChipClick: (MoodChip) -> Unit,
     onCardClick: (MediaCardItem) -> Unit,
     onPlayCard: (MediaCardItem, List<MediaCardItem>) -> Unit,
-    onSectionMoreClick: (String, List<MediaCardItem>) -> Unit,
+    onSectionMoreClick: (String, List<MediaCardItem>, String?, String?) -> Unit,
+    onRefresh: () -> Unit = {},
+    onLoadMore: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = OneUiTheme.colors
+    val listState = rememberLazyListState()
+    val orderedRows = remember(feed, homeRowOrderMode, homeRowOrder, songVersionsOnly) {
+        HomeRowOrganizer.orderedRows(
+            feed = feed,
+            mode = homeRowOrderMode,
+            manualOrder = homeRowOrder,
+            songVersionsOnly = songVersionsOnly,
+        )
+    }
+    val quickPicksFiltered = remember(feed.quickPicks, songVersionsOnly) {
+        SongVersionFilter.filterCards(feed.quickPicks, songVersionsOnly, keepOriginalIfAllFiltered = true)
+    }
+    val listenAgainFiltered = remember(feed.listenAgain, songVersionsOnly) {
+        SongVersionFilter.filterCards(feed.listenAgain, songVersionsOnly, keepOriginalIfAllFiltered = true)
+    }
+    val mixedFiltered = remember(feed.mixedForYou, songVersionsOnly) {
+        SongVersionFilter.filterCards(feed.mixedForYou, songVersionsOnly, keepOriginalIfAllFiltered = true)
+    }
 
-    LazyColumn(
+    val shouldLoadMore by remember(feed.hasMore, feed.isLoadingMore, feed.extraSections.size) {
+        derivedStateOf {
+            if (!feed.hasMore || feed.isLoadingMore) return@derivedStateOf false
+            val total = listState.layoutInfo.totalItemsCount
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total > 0 && lastVisible >= total - 3
+        }
+    }
+
+    LaunchedEffect(shouldLoadMore) {
+        if (shouldLoadMore) {
+            onLoadMore()
+        }
+    }
+
+    PullToRefreshBox(
+        isRefreshing = isRefreshing && feed.isLive,
+        onRefresh = onRefresh,
         modifier = modifier
             .fillMaxSize()
             .background(colors.background),
-        contentPadding = PaddingValues(bottom = OneUiSpacing.BottomListClearance),
     ) {
-        // Top Header: "Samsung Music" + Search Icon
-        item(key = "header") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(
-                        start = OneUiSpacing.ScreenHorizontal,
-                        end = 12.dp,
-                        top = 12.dp,
-                        bottom = 14.dp,
-                    ),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Samsung Music",
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = colors.onSurfaceHighest,
-                    maxLines = 1,
-                )
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .oneUiRecoilClickable(
-                            scaleDown = OneUiMotion.RecoilButtonScale,
-                            shape = OneUiShapes.Pill,
-                            onClick = onSearchClick,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = "Search music",
-                        tint = colors.onSurfaceHighest,
-                        modifier = Modifier.size(26.dp),
-                    )
-                }
-            }
-        }
-
-        // Hero Wave Banner Carousel
-        item(key = "hero_banner") {
-            HeroWaveBanner(
-                banners = feed.banners,
-                onBannerClick = onBannerClick,
-            )
-            Spacer(modifier = Modifier.height(18.dp))
-        }
-
-        // Mood Filter Chips Row ("Energise", "For you", "Relax", "Sleep", ...)
-        item(key = "mood_chips") {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = OneUiSpacing.ScreenHorizontal),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                itemsIndexed(feed.chips, key = { idx, chip -> "${idx}_${chip.id}" }) { _, chip ->
-                    val isSelected = chip.id == selectedChipId
-                    val bgColor by animateColorAsState(
-                        targetValue = if (isSelected) colors.surfacePill else Color.Transparent,
-                        animationSpec = tween(220, easing = OneUiMotion.SineInOut80),
-                        label = "chipBg_${chip.id}",
-                    )
-                    val textColor by animateColorAsState(
-                        targetValue = if (isSelected) colors.onSurfaceHighest else colors.onSurfaceLowest,
-                        animationSpec = tween(220, easing = OneUiMotion.SineInOut80),
-                        label = "chipText_${chip.id}",
-                    )
-
-                    Box(
-                        modifier = Modifier
-                            .height(40.dp)
-                            .oneUiRecoilClickable(
-                                scaleDown = OneUiMotion.RecoilButtonScale,
-                                shape = OneUiShapes.Pill,
-                                onClick = { onChipClick(chip) },
-                            )
-                            .background(bgColor, OneUiShapes.Pill)
-                            .padding(horizontal = 20.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = chip.label,
-                            color = textColor,
-                            fontSize = 15.5.sp,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-
-            if (isRefreshing) {
-                Spacer(modifier = Modifier.height(8.dp))
-                LinearProgressIndicator(
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.background),
+            contentPadding = PaddingValues(bottom = OneUiSpacing.BottomListClearance),
+        ) {
+            // Top Header: "Samsung Music" + Search Icon
+            item(key = "header") {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = OneUiSpacing.ScreenHorizontal)
-                        .height(2.dp)
-                        .clip(OneUiShapes.Pill),
-                    color = colors.primary,
-                    trackColor = colors.surfacePill,
-                )
-            } else {
-                Spacer(modifier = Modifier.height(10.dp))
+                        .statusBarsPadding()
+                        .padding(
+                            start = OneUiSpacing.ScreenHorizontal,
+                            end = 12.dp,
+                            top = 12.dp,
+                            bottom = 14.dp,
+                        ),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Samsung Music",
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = colors.onSurfaceHighest,
+                        maxLines = 1,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("home_row_order_button")
+                                .oneUiRecoilClickable(
+                                    scaleDown = OneUiMotion.RecoilButtonScale,
+                                    shape = OneUiShapes.Pill,
+                                    onClick = onOpenRowOrder,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Reorder,
+                                contentDescription = "Arrange Home rows",
+                                tint = if (homeRowOrderMode == HomeRowOrderMode.MANUAL) {
+                                    colors.primaryHigh
+                                } else {
+                                    colors.onSurfaceHighest
+                                },
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("home_search_button")
+                                .oneUiRecoilClickable(
+                                    scaleDown = OneUiMotion.RecoilButtonScale,
+                                    shape = OneUiShapes.Pill,
+                                    onClick = onSearchClick,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = "Search music",
+                                tint = colors.onSurfaceHighest,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
+                    }
+                }
             }
-        }
 
-        // "Listen again >" Horizontal Carousel with full-width pill Play buttons
-        item(key = "listen_again_header") {
-            OneUiSectionHeader(
-                title = "Listen again",
-                onMoreClick = { onSectionMoreClick("Listen again", feed.listenAgain) },
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-        }
+            // Hero Wave Banner Carousel
+            item(key = "hero_banner") {
+                HeroWaveBanner(
+                    banners = feed.banners,
+                    onBannerClick = onBannerClick,
+                )
+                Spacer(modifier = Modifier.height(18.dp))
+            }
 
-        item(key = "listen_again_row") {
-            AnimatedContent(
-                targetState = feed.listenAgain,
-                transitionSpec = {
-                    fadeIn(tween(240, easing = OneUiMotion.SineInOut80)) togetherWith
-                        fadeOut(tween(180, easing = OneUiMotion.SineInOut80))
-                },
-                label = "listenAgainCrossfade",
-            ) { itemsList ->
+            // Mood Filter Chips Row ("Energise", "For you", "Relax", "Sleep", + live YTM chips)
+            item(key = "mood_chips") {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = OneUiSpacing.ScreenHorizontal),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    itemsIndexed(itemsList, key = { idx, card -> "${idx}_${card.id}" }) { _, card ->
-                        val isCardPlaying = isPlaying && card.videoId != null && card.videoId == currentPlayingTrackId
-                        ListenAgainCard(
-                            item = card,
-                            isPlaying = isCardPlaying,
-                            onCardClick = { onCardClick(card) },
-                            onPlayClick = { onPlayCard(card, itemsList) },
+                    itemsIndexed(feed.chips, key = { idx, chip -> "${idx}_${chip.id}" }) { _, chip ->
+                        val isSelected = chip.id == selectedChipId
+                        val bgColor by animateColorAsState(
+                            targetValue = if (isSelected) colors.surfacePill else Color.Transparent,
+                            animationSpec = tween(220, easing = OneUiMotion.SineInOut80),
+                            label = "chipBg_${chip.id}",
+                        )
+                        val textColor by animateColorAsState(
+                            targetValue = if (isSelected) colors.onSurfaceHighest else colors.onSurfaceLowest,
+                            animationSpec = tween(220, easing = OneUiMotion.SineInOut80),
+                            label = "chipText_${chip.id}",
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .height(48.dp)
+                                .oneUiRecoilClickable(
+                                    scaleDown = OneUiMotion.RecoilButtonScale,
+                                    shape = OneUiShapes.Pill,
+                                    onClick = { onChipClick(chip) },
+                                )
+                                .padding(vertical = 4.dp)
+                                .background(bgColor, OneUiShapes.Pill)
+                                .padding(horizontal = 20.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = chip.label,
+                                color = textColor,
+                                fontSize = 15.5.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+
+                if (isRefreshing) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = OneUiSpacing.ScreenHorizontal)
+                            .height(2.dp)
+                            .clip(OneUiShapes.Pill),
+                        color = colors.primary,
+                        trackColor = colors.surfacePill,
+                    )
+                } else {
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+            }
+
+            // Dynamic Home rows ordered either Automatically or Manually by the user
+            orderedRows.forEachIndexed { index, row ->
+                when (row.kind) {
+                    HomeRowKind.QUICK_PICKS -> item(key = "row_${row.key}") {
+                        if (index > 0) Spacer(modifier = Modifier.height(20.dp))
+                        CompactTrackGridShelf(
+                            title = row.title,
+                            items = quickPicksFiltered,
+                            currentPlayingTrackId = currentPlayingTrackId,
+                            isPlaying = isPlaying,
+                            onCardClick = onCardClick,
+                            onPlayCard = onPlayCard,
+                            onMoreClick = { onSectionMoreClick(row.title, quickPicksFiltered, null, null) },
+                        )
+                    }
+                    HomeRowKind.LISTEN_AGAIN -> item(key = "row_${row.key}") {
+                        if (index > 0) Spacer(modifier = Modifier.height(20.dp))
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            OneUiSectionHeader(
+                                title = "Listen again",
+                                onMoreClick = { onSectionMoreClick("Listen again", listenAgainFiltered, null, null) },
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            AnimatedContent(
+                                targetState = listenAgainFiltered,
+                                transitionSpec = {
+                                    fadeIn(tween(240, easing = OneUiMotion.SineInOut80)) togetherWith
+                                        fadeOut(tween(180, easing = OneUiMotion.SineInOut80))
+                                },
+                                label = "listenAgainCrossfade",
+                            ) { itemsList ->
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = OneUiSpacing.ScreenHorizontal),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    itemsIndexed(itemsList, key = { idx, card -> "${idx}_${card.id}" }) { _, card ->
+                                        val isCardPlaying = isPlaying && card.videoId != null && card.videoId == currentPlayingTrackId
+                                        ListenAgainCard(
+                                            item = card,
+                                            isPlaying = isCardPlaying,
+                                            onCardClick = { onCardClick(card) },
+                                            onPlayClick = { onPlayCard(card, itemsList) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    HomeRowKind.MIXED_FOR_YOU -> item(key = "row_${row.key}") {
+                        if (index > 0) Spacer(modifier = Modifier.height(20.dp))
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            OneUiSectionHeader(
+                                title = "Mixed for you",
+                                onMoreClick = { onSectionMoreClick("Mixed for you", mixedFiltered, null, null) },
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            mixedFiltered.forEach { mix ->
+                                val isMixPlaying = isPlaying && mix.videoId != null && mix.videoId == currentPlayingTrackId
+                                MixedForYouRow(
+                                    item = mix,
+                                    isPlaying = isMixPlaying,
+                                    onRowClick = { onCardClick(mix) },
+                                    onPlayClick = { onPlayCard(mix, mixedFiltered) },
+                                )
+                            }
+                        }
+                    }
+                    HomeRowKind.EXTRA_SECTION -> {
+                        val section = row.section
+                        if (section != null) {
+                            item(key = "row_${row.key}") {
+                                if (index > 0) Spacer(modifier = Modifier.height(20.dp))
+                                when (section.style) {
+                                    HomeShelfStyle.COMPACT_GRID -> CompactTrackGridShelf(
+                                        title = section.title,
+                                        items = section.items,
+                                        currentPlayingTrackId = currentPlayingTrackId,
+                                        isPlaying = isPlaying,
+                                        onCardClick = onCardClick,
+                                        onPlayCard = onPlayCard,
+                                        onMoreClick = {
+                                            onSectionMoreClick(
+                                                section.title,
+                                                section.items,
+                                                section.moreBrowseId,
+                                                section.moreParams,
+                                            )
+                                        },
+                                    )
+                                    HomeShelfStyle.VERTICAL_LIST -> Column(modifier = Modifier.fillMaxWidth()) {
+                                        OneUiSectionHeader(
+                                            title = section.title,
+                                            onMoreClick = {
+                                                onSectionMoreClick(
+                                                    section.title,
+                                                    section.items,
+                                                    section.moreBrowseId,
+                                                    section.moreParams,
+                                                )
+                                            },
+                                        )
+                                        section.items.forEach { card ->
+                                            val isRowPlaying = isPlaying && card.videoId != null && card.videoId == currentPlayingTrackId
+                                            MixedForYouRow(
+                                                item = card,
+                                                isPlaying = isRowPlaying,
+                                                onRowClick = { onCardClick(card) },
+                                                onPlayClick = { onPlayCard(card, section.items) },
+                                            )
+                                        }
+                                    }
+                                    HomeShelfStyle.CAROUSEL -> ExtraHomeShelf(
+                                        section = section,
+                                        currentPlayingTrackId = currentPlayingTrackId,
+                                        isPlaying = isPlaying,
+                                        onCardClick = onCardClick,
+                                        onPlayCard = onPlayCard,
+                                        onMoreClick = {
+                                            onSectionMoreClick(
+                                                section.title,
+                                                section.items,
+                                                section.moreBrowseId,
+                                                section.moreParams,
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (feed.isLoadingMore) {
+                item(key = "home_loading_more") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 22.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(
+                            color = colors.primary,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(26.dp),
                         )
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(20.dp))
         }
+    }
+}
 
-        // "Mixed for you >" Vertical List Rows with trailing pill Play buttons
-        item(key = "mixed_header") {
-            OneUiSectionHeader(
-                title = "Mixed for you",
-                onMoreClick = { onSectionMoreClick("Mixed for you", feed.mixedForYou) },
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-        }
+@Composable
+private fun CompactTrackGridShelf(
+    title: String,
+    items: List<MediaCardItem>,
+    currentPlayingTrackId: String?,
+    isPlaying: Boolean,
+    onCardClick: (MediaCardItem) -> Unit,
+    onPlayCard: (MediaCardItem, List<MediaCardItem>) -> Unit,
+    onMoreClick: () -> Unit,
+) {
+    val colors = OneUiTheme.colors
+    val columns = remember(items) { items.chunked(4) }
 
-        itemsIndexed(feed.mixedForYou, key = { idx, mix -> "mixed_${idx}_${mix.id}" }) { _, mix ->
-            val isMixPlaying = isPlaying && mix.videoId != null && mix.videoId == currentPlayingTrackId
-            MixedForYouRow(
-                item = mix,
-                isPlaying = isMixPlaying,
-                onRowClick = { onCardClick(mix) },
-                onPlayClick = { onPlayCard(mix, feed.mixedForYou) },
-            )
-        }
-
-        // Extra live YouTube Music sections below the fold
-        feed.extraSections.forEachIndexed { index, section ->
-            item(key = "extra_section_${index}_${section.title}") {
-                Spacer(modifier = Modifier.height(18.dp))
-                ExtraHomeShelf(
-                    section = section,
-                    currentPlayingTrackId = currentPlayingTrackId,
-                    isPlaying = isPlaying,
-                    onCardClick = onCardClick,
-                    onPlayCard = onPlayCard,
-                    onMoreClick = { onSectionMoreClick(section.title, section.items) },
-                )
+    Column(modifier = Modifier.fillMaxWidth()) {
+        OneUiSectionHeader(
+            title = title,
+            onMoreClick = onMoreClick,
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = OneUiSpacing.ScreenHorizontal),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            itemsIndexed(
+                items = columns,
+                key = { colIdx, col -> "${title}_col_${colIdx}_${col.firstOrNull()?.id.orEmpty()}" },
+            ) { _, columnItems ->
+                Column(
+                    modifier = Modifier.width(304.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    columnItems.forEach { card ->
+                        val isTrackPlaying = isPlaying && card.videoId != null && card.videoId == currentPlayingTrackId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(62.dp)
+                                .oneUiRecoilClickable(
+                                    scaleDown = OneUiMotion.RecoilListScale,
+                                    shape = OneUiShapes.RowThumb,
+                                    onClick = { onCardClick(card) },
+                                )
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ArtworkCard(
+                                imageUrl = card.thumbnailUrl,
+                                title = card.title,
+                                size = 50.dp,
+                                shape = OneUiShapes.MiniThumb,
+                                badgeLabel = card.title.take(10),
+                                accentStart = card.accentStart,
+                                accentEnd = card.accentEnd,
+                                labelSize = 9.sp,
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = card.title,
+                                    color = if (isTrackPlaying) colors.primaryHigh else colors.onSurfaceHighest,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = card.subtitle,
+                                    color = colors.onSurfaceLowest,
+                                    fontSize = 12.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            OneUiPillPlayButton(
+                                isPlaying = isTrackPlaying,
+                                width = 48.dp,
+                                height = 32.dp,
+                                onClick = { onPlayCard(card, items) },
+                                contentDescription = if (isTrackPlaying) "Pause ${card.title}" else "Play ${card.title}",
+                            )
+                        }
+                    }
+                }
             }
         }
     }

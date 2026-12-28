@@ -3,9 +3,11 @@ package com.noah060315.oneuimusic.data
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.noah060315.oneuimusic.data.model.HomeRowOrderMode
 import com.noah060315.oneuimusic.data.model.PreferredAudioQuality
 import com.noah060315.oneuimusic.data.model.Track
 import com.noah060315.oneuimusic.ui.theme.ThemeMode
@@ -19,6 +21,9 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val audioQuality: PreferredAudioQuality = PreferredAudioQuality.HIGH,
+    val songVersionsOnly: Boolean = false,
+    val homeRowOrderMode: HomeRowOrderMode = HomeRowOrderMode.AUTOMATIC,
+    val homeRowOrder: List<String> = emptyList(),
     val likedTracks: List<Track> = emptyList(),
     val recentTracks: List<Track> = emptyList(),
 )
@@ -30,6 +35,9 @@ class UserPreferencesRepository(private val context: Context) {
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val AUDIO_QUALITY = stringPreferencesKey("audio_quality")
+        val SONG_VERSIONS_ONLY = booleanPreferencesKey("song_versions_only")
+        val HOME_ROW_ORDER_MODE = stringPreferencesKey("home_row_order_mode")
+        val HOME_ROW_ORDER = stringPreferencesKey("home_row_order")
         val LIKED_TRACKS = stringPreferencesKey("liked_tracks")
         val RECENT_TRACKS = stringPreferencesKey("recent_tracks")
     }
@@ -43,6 +51,16 @@ class UserPreferencesRepository(private val context: Context) {
             runCatching { PreferredAudioQuality.valueOf(name) }.getOrNull()
         } ?: PreferredAudioQuality.HIGH
 
+        val songVersionsOnly = prefs[Keys.SONG_VERSIONS_ONLY] ?: false
+
+        val rowOrderMode = prefs[Keys.HOME_ROW_ORDER_MODE]?.let { name ->
+            runCatching { HomeRowOrderMode.valueOf(name) }.getOrNull()
+        } ?: HomeRowOrderMode.AUTOMATIC
+
+        val rowOrder = prefs[Keys.HOME_ROW_ORDER]?.let { raw ->
+            runCatching { json.decodeFromString<List<String>>(raw) }.getOrNull()
+        }.orEmpty()
+
         val liked = prefs[Keys.LIKED_TRACKS]?.let { raw ->
             runCatching { json.decodeFromString<List<Track>>(raw) }.getOrNull()
         }.orEmpty()
@@ -54,6 +72,9 @@ class UserPreferencesRepository(private val context: Context) {
         UserPreferences(
             themeMode = theme,
             audioQuality = quality,
+            songVersionsOnly = songVersionsOnly,
+            homeRowOrderMode = rowOrderMode,
+            homeRowOrder = rowOrder,
             likedTracks = liked,
             recentTracks = recent,
         )
@@ -65,6 +86,18 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setAudioQuality(quality: PreferredAudioQuality) {
         context.dataStore.edit { it[Keys.AUDIO_QUALITY] = quality.name }
+    }
+
+    suspend fun setSongVersionsOnly(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SONG_VERSIONS_ONLY] = enabled }
+    }
+
+    suspend fun setHomeRowOrderMode(mode: HomeRowOrderMode) {
+        context.dataStore.edit { it[Keys.HOME_ROW_ORDER_MODE] = mode.name }
+    }
+
+    suspend fun setHomeRowOrder(order: List<String>) {
+        context.dataStore.edit { it[Keys.HOME_ROW_ORDER] = json.encodeToString(order.distinct()) }
     }
 
     suspend fun toggleLiked(track: Track) {

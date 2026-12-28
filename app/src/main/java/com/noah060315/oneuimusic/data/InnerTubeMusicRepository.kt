@@ -17,6 +17,7 @@ import com.metrolist.innertubex.models.response.AccountsListResponse
 import com.metrolist.innertubex.models.response.CreatePlaylistResponse
 import com.metrolist.innertubex.pages.AlbumItem
 import com.metrolist.innertubex.pages.ArtistItem
+import com.metrolist.innertubex.pages.PageContinuation
 import com.metrolist.innertubex.pages.PlaylistItem
 import com.metrolist.innertubex.pages.SearchFilter
 import com.metrolist.innertubex.pages.SongItem
@@ -27,6 +28,7 @@ import com.metrolist.innertubex.pages.charts
 import com.metrolist.innertubex.pages.home
 import com.metrolist.innertubex.pages.lyrics
 import com.metrolist.innertubex.pages.moodsAndGenres
+import com.metrolist.innertubex.pages.moreSections
 import com.metrolist.innertubex.pages.playlistPage
 import com.metrolist.innertubex.pages.searchPage
 import com.metrolist.innertubex.pages.syncedLyrics
@@ -610,25 +612,145 @@ class InnerTubeMusicRepository(context: Context) {
         }
     }
 
+    fun captureSessionSnapshot(): InnerTube.SessionSnapshot? {
+        if (activeSession?.hasValidAuthCookie != true) return null
+        return runCatching { innerTube.sessionSnapshot() }.getOrNull()
+    }
+
+    suspend fun reportPlaybackStart(
+        playbackUrl: String,
+        cpn: String,
+        playlistId: String?,
+        session: InnerTube.SessionSnapshot,
+        positionMs: Long,
+        itag: Int?,
+    ) = withContext(Dispatchers.IO) {
+        runCatching {
+            innerTube.registerPlaybackWithSession(
+                YouTubeClient.WEB_REMIX,
+                playbackUrl,
+                cpn,
+                playlistId?.removePrefix("VL"),
+                session,
+                com.noah060315.oneuimusic.player.WatchtimeSchedule.formatSeconds(positionMs),
+                false,
+                itag,
+            )
+        }
+    }
+
+    suspend fun reportWatchtime(
+        watchtimeUrl: String,
+        cpn: String,
+        startPositionMs: Long,
+        endPositionMs: Long,
+        currentPositionMs: Long,
+        realElapsedMs: Long,
+        isFinal: Boolean,
+        itag: Int?,
+        session: InnerTube.SessionSnapshot,
+    ) = withContext(Dispatchers.IO) {
+        runCatching {
+            innerTube.registerWatchtimeWithSession(
+                YouTubeClient.WEB_REMIX,
+                watchtimeUrl,
+                cpn,
+                com.noah060315.oneuimusic.player.WatchtimeSchedule.formatSeconds(startPositionMs),
+                com.noah060315.oneuimusic.player.WatchtimeSchedule.formatSeconds(endPositionMs),
+                com.noah060315.oneuimusic.player.WatchtimeSchedule.formatSeconds(currentPositionMs),
+                com.noah060315.oneuimusic.player.WatchtimeSchedule.formatSeconds(realElapsedMs),
+                isFinal,
+                itag,
+                session,
+            )
+        }
+    }
+
+    suspend fun dislikeTrack(track: Track): Result<Unit> = withContext(Dispatchers.IO) {
+        ensureSignedIn() ?: return@withContext Result.failure(IllegalStateException("Sign in to send dislikes"))
+        runCatching {
+            val response = innerTube.dislikeVideo(YouTubeClient.WEB_REMIX, track.id)
+            ensureSuccess(response, "Could not dislike song")
+            _accountState.update { state ->
+                val updatedLikes = state.library.likedSongs.filterNot { it.id == track.id }
+                state.copy(library = state.library.copy(likedSongs = updatedLikes))
+            }
+        }
+    }
+
     suspend fun loadHome(chipParams: String? = null, fallbackQuery: String? = null): Result<HomeFeedData> =
         withContext(Dispatchers.IO) {
             runCatching {
+                val isSignedIn = activeSession?.hasValidAuthCookie == true
                 val page = innerTube.home(params = chipParams)
-                val mapped = MusicMapper.mapHomePage(page, preservedChips = cachedHomeChips)
+                var mapped = MusicMapper.mapHomePage(page, preservedChips = cachedHomeChips)
                 if (page.chips.isNotEmpty() && chipParams == null) {
                     cachedHomeChips = mapped.chips
                 }
                 if (!mapped.isLive && !fallbackQuery.isNullOrBlank()) {
                     val searchRes = innerTube.searchPage(fallbackQuery, SearchFilter.SONGS)
                     val songs = searchRes.items.mapNotNull { it.toMediaCardItem(defaultBadge = "Hi-Res") }
-                    mapped.copy(
+                    mapped = mapped.copy(
                         listenAgain = songs.take(10).ifEmpty { mapped.listenAgain },
                         mixedForYou = songs.drop(2).take(6).ifEmpty { mapped.mixedForYou },
                         isLive = songs.isNotEmpty(),
                     )
-                } else {
-                    mapped
+                } else if (mapped.isLive) {
+                    // Auto-fetch the first 2 algorithmic continuation pages so Quick picks & full YTM shelves show immediately.
+                    var fetches = 0
+                    while (fetches < 2 && mapped.hasMore) {
+                        val token = mapped.continuationToken ?: break
+                        val nextPage = runCatching {
+                            innerTube.moreSections(
+                                PageContinuation(token = token, visitorData = mapped.continuationVisitorData),
+                                setLogin = isSignedIn,
+                            )
+                        }.getOrNull() ?: break
+                        val merged = MusicMapper.mergeHomeContinuation(mapped, nextPage)
+                        if (merged.continuationToken == token) {
+                            mapped = merged.copy(continuationToken = null)
+                            break
+                        }
+                        mapped = merged
+                        fetches++
+                    }
                 }
+                mapped
+            }
+        }
+
+    suspend fun loadHomeContinuation(current: HomeFeedData): Result<HomeFeedData> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val token = current.continuationToken ?: return@runCatching current
+                val isSignedIn = activeSession?.hasValidAuthCookie == true
+                val nextPage = innerTube.moreSections(
+                    PageContinuation(token = token, visitorData = current.continuationVisitorData),
+                    setLogin = isSignedIn,
+                )
+                val merged = MusicMapper.mergeHomeContinuation(current, nextPage)
+                if (merged.continuationToken == token) merged.copy(continuationToken = null) else merged
+            }
+        }
+
+    suspend fun loadBrowseSection(browseId: String, params: String?, fallbackTitle: String): Result<DetailPageData> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val isSignedIn = activeSession?.hasValidAuthCookie == true
+                val page = innerTube.browsePage(browseId, params = params, setLogin = isSignedIn)
+                val tracks = page.sections
+                    .flatMap { it.items }
+                    .filterIsInstance<SongItem>()
+                    .distinctBy { it.id }
+                    .map { it.toTrack() }
+                DetailPageData(
+                    id = browseId,
+                    title = page.title?.takeIf { it.isNotBlank() } ?: fallbackTitle,
+                    subtitle = "${tracks.size} items",
+                    thumbnailUrl = tracks.firstOrNull()?.thumbnailUrl,
+                    tracks = tracks,
+                    kind = MediaKind.PLAYLIST,
+                )
             }
         }
 
@@ -664,18 +786,55 @@ class InnerTubeMusicRepository(context: Context) {
     private fun chartsSectionsNotEmpty(sections: List<com.noah060315.oneuimusic.data.model.FeedSection>): Boolean =
         sections.any { it.items.isNotEmpty() }
 
-    suspend fun search(query: String, filter: SearchFilter? = null): Result<List<MediaCardItem>> =
+    suspend fun search(
+        query: String,
+        filter: SearchFilter? = null,
+        songVersionsOnly: Boolean = false,
+    ): Result<List<MediaCardItem>> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val page = innerTube.searchPage(query = query, filter = filter)
-                page.items.mapNotNull { it.toMediaCardItem() }
+                val effectiveFilter = if (songVersionsOnly && filter == null) SearchFilter.SONGS else filter
+                val page = innerTube.searchPage(query = query, filter = effectiveFilter)
+                val mapped = page.items.mapNotNull { it.toMediaCardItem() }
+                if (songVersionsOnly && filter != SearchFilter.VIDEOS) {
+                    SongVersionFilter.filterCards(
+                        items = mapped,
+                        songVersionsOnly = true,
+                        keepOriginalIfAllFiltered = false,
+                    )
+                } else {
+                    mapped
+                }
             }
         }
 
-    suspend fun resolveSearchPlayableTrack(query: String): Track? = withContext(Dispatchers.IO) {
+    suspend fun resolveSearchPlayableTrack(
+        query: String,
+        songVersionsOnly: Boolean = false,
+    ): Track? = withContext(Dispatchers.IO) {
         runCatching {
             val page = innerTube.searchPage(query = query, filter = SearchFilter.SONGS)
-            page.items.filterIsInstance<SongItem>().firstOrNull()?.toTrack()
+            val songs = page.items.filterIsInstance<SongItem>()
+            val chosen = if (songVersionsOnly) {
+                songs.firstOrNull { SongVersionFilter.isStrictSongVersion(it.musicVideoType) }
+                    ?: songs.firstOrNull { !SongVersionFilter.isVideoVersion(it.musicVideoType, it.title) }
+                    ?: songs.firstOrNull()
+            } else {
+                songs.firstOrNull()
+            }
+            chosen?.toTrack()
+        }.getOrNull()
+    }
+
+    suspend fun resolveSongVersion(track: Track): Track? = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanTitle = SongVersionFilter.cleanTitleForSongLookup(track.title)
+            val artist = track.artist.substringBefore(",").substringBefore("•").trim()
+            val query = listOf(cleanTitle, artist).filter { it.isNotBlank() }.joinToString(" ")
+            if (query.isBlank()) return@runCatching null
+            val page = innerTube.searchPage(query = query, filter = SearchFilter.SONGS)
+            val songs = page.items.filterIsInstance<SongItem>()
+            SongVersionFilter.pickBestSongMatch(track, songs)?.toTrack()
         }.getOrNull()
     }
 
@@ -749,10 +908,19 @@ class InnerTubeMusicRepository(context: Context) {
         }
     }
 
-    suspend fun loadWatchQueue(videoId: String): List<Track> = withContext(Dispatchers.IO) {
+    suspend fun loadWatchQueue(
+        videoId: String,
+        playlistId: String? = null,
+        songVersionsOnly: Boolean = false,
+    ): List<Track> = withContext(Dispatchers.IO) {
         runCatching {
-            val queue = innerTube.watchQueue(videoId = videoId)
-            queue.items.items.map { it.toTrack() }
+            val queue = innerTube.watchQueue(videoId = videoId, playlistId = playlistId?.removePrefix("VL"))
+            val tracks = queue.items.items.map { it.toTrack() }
+            SongVersionFilter.filterTracks(
+                tracks = tracks,
+                songVersionsOnly = songVersionsOnly,
+                keepOriginalIfAllFiltered = true,
+            )
         }.getOrDefault(emptyList())
     }
 

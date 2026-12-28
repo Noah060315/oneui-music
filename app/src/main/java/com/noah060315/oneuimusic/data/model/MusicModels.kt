@@ -9,6 +9,12 @@ enum class PreferredAudioQuality {
     LOW,
 }
 
+@Serializable
+enum class HomeRowOrderMode {
+    AUTOMATIC,
+    MANUAL,
+}
+
 enum class MediaKind {
     SONG,
     ALBUM,
@@ -28,6 +34,7 @@ data class Track(
     val qualityLabel: String = "Hi-Res",
     val isDolbyAtmos: Boolean = false,
     val playlistSetVideoId: String? = null,
+    val musicVideoType: String? = null,
 ) {
     val subtitleText: String
         get() = if (qualityLabel.isNotBlank()) "$artist • $qualityLabel" else artist
@@ -46,6 +53,7 @@ data class MediaCardItem(
     val fallbackSearchQuery: String? = null,
     val accentStart: Long? = null,
     val accentEnd: Long? = null,
+    val musicVideoType: String? = null,
 )
 
 data class HeroBannerSlide(
@@ -64,21 +72,36 @@ data class MoodChip(
     val fallbackQuery: String? = null,
 )
 
+enum class HomeShelfStyle {
+    CAROUSEL,
+    COMPACT_GRID,
+    VERTICAL_LIST,
+}
+
 data class FeedSection(
     val title: String,
     val items: List<MediaCardItem>,
     val moreBrowseId: String? = null,
     val moreParams: String? = null,
+    val style: HomeShelfStyle = HomeShelfStyle.CAROUSEL,
 )
 
 data class HomeFeedData(
     val banners: List<HeroBannerSlide>,
     val chips: List<MoodChip>,
+    val quickPicksTitle: String = "Quick picks",
+    val quickPicks: List<MediaCardItem> = emptyList(),
     val listenAgain: List<MediaCardItem>,
     val mixedForYou: List<MediaCardItem>,
     val extraSections: List<FeedSection> = emptyList(),
     val isLive: Boolean = false,
-)
+    val continuationToken: String? = null,
+    val continuationVisitorData: String? = null,
+    val isLoadingMore: Boolean = false,
+) {
+    val hasMore: Boolean
+        get() = !continuationToken.isNullOrBlank()
+}
 
 data class DiscoverFeedData(
     val moodsAndGenres: List<MediaCardItem>,

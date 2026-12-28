@@ -30,15 +30,19 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Reorder
 import androidx.compose.material.icons.rounded.SwitchAccount
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -62,6 +66,7 @@ import com.noah060315.oneuimusic.BuildConfig
 import com.noah060315.oneuimusic.data.UserPreferences
 import com.noah060315.oneuimusic.data.model.AccountOption
 import com.noah060315.oneuimusic.data.model.AccountState
+import com.noah060315.oneuimusic.data.model.HomeRowOrderMode
 import com.noah060315.oneuimusic.data.model.MediaCardItem
 import com.noah060315.oneuimusic.data.model.PreferredAudioQuality
 import com.noah060315.oneuimusic.data.model.Track
@@ -89,6 +94,8 @@ fun MenuScreen(
     onCreatePlaylist: (String) -> Unit,
     onSelectTheme: (ThemeMode) -> Unit,
     onSelectAudioQuality: (PreferredAudioQuality) -> Unit,
+    onToggleSongVersionsOnly: (Boolean) -> Unit = {},
+    onOpenHomeRowOrder: () -> Unit = {},
     onPrewarmClick: () -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
     modifier: Modifier = Modifier,
@@ -538,6 +545,66 @@ fun MenuScreen(
                         }
                     }
                 }
+
+                OneUiInsetDivider(startInset = 56.dp)
+
+                // Song versions only toggle
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .oneUiRecoilClickable(
+                            scaleDown = OneUiMotion.RecoilListScale,
+                            shape = RoundedCornerShape(0.dp),
+                            onClick = { onToggleSongVersionsOnly(!preferences.songVersionsOnly) },
+                        )
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MusicNote,
+                        contentDescription = null,
+                        tint = colors.primaryHigh,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Song versions only",
+                            color = colors.onSurfaceHighest,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Prefer official audio tracks and skip music video versions",
+                            color = colors.onSurfaceLowest,
+                            fontSize = 12.5.sp,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Switch(
+                        checked = preferences.songVersionsOnly,
+                        onCheckedChange = onToggleSongVersionsOnly,
+                        modifier = Modifier.testTag("menu_song_versions_toggle"),
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = colors.primary,
+                        ),
+                    )
+                }
+
+                OneUiInsetDivider(startInset = 56.dp)
+
+                OneUiMenuRow(
+                    icon = Icons.Rounded.Reorder,
+                    title = "Home row layout",
+                    subtitle = if (preferences.homeRowOrderMode == HomeRowOrderMode.AUTOMATIC) {
+                        "Automatic • Quick picks, Listen again, Radios & more"
+                    } else {
+                        "Manual • Custom row order"
+                    },
+                    onClick = onOpenHomeRowOrder,
+                )
 
                 OneUiInsetDivider(startInset = 56.dp)
 

@@ -14,6 +14,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.metrolist.innertubex.extraction.PlayableStream
 import com.noah060315.oneuimusic.data.InnerTubeMusicRepository
 import com.noah060315.oneuimusic.data.SampleCatalog
+import com.noah060315.oneuimusic.data.SongVersionFilter
 import com.noah060315.oneuimusic.data.UserPreferencesRepository
 import com.noah060315.oneuimusic.data.model.LyricsState
 import com.noah060315.oneuimusic.data.model.MediaCardItem
@@ -69,7 +70,12 @@ class MusicPlayerController(
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
 
+    private val playbackReporter = PlaybackReporter(
+        repository = repository,
+        scope = scope,
+    )
     private var activePlayable: PlayableStream? = null
+    private var activePlaylistId: String? = null
     private var excludedClientsForCurrent = mutableSetOf<String>()
     private var retryCountForCurrent = 0
     private var resolveJob: Job? = null
@@ -83,7 +89,9 @@ class MusicPlayerController(
 
     fun bindBridgeCallbacks() {
         PlaybackEngineBridge.onIsPlayingChanged = { playing ->
+            val pos = _state.value.positionMs
             _state.update { it.copy(isPlaying = playing, isBuffering = if (playing) false else it.isBuffering) }
+            playbackReporter.onPlayStateChanged(playing, pos)
             if (playing) startPositionTicker() else stopPositionTicker()
         }
         PlaybackEngineBridge.onBufferingChanged = { buffering ->
@@ -134,6 +142,7 @@ class MusicPlayerController(
     fun playMediaCard(item: MediaCardItem, fallbackQueue: List<MediaCardItem> = emptyList()) {
         scope.launch {
             _state.update { it.copy(isBuffering = true, errorMessage = null) }
+            val prefs = preferencesRepository.preferences.first()
             val query = item.fallbackSearchQuery ?: item.title
             val resolvedTrack = when {
                 !item.videoId.isNullOrBlank() -> Track(
@@ -142,24 +151,27 @@ class MusicPlayerController(
                     artist = item.subtitle.substringBefore(" •").ifBlank { "YouTube Music" },
                     thumbnailUrl = item.thumbnailUrl,
                     qualityLabel = "Hi-Res",
+                    musicVideoType = item.musicVideoType,
                 )
                 !item.playlistId.isNullOrBlank() -> {
                     val page = repository.loadPlaylist(item.playlistId).getOrNull()
                     if (page != null && page.tracks.isNotEmpty()) {
-                        playTrack(page.tracks.first(), page.tracks)
+                        val tracks = SongVersionFilter.filterTracks(page.tracks, prefs.songVersionsOnly)
+                        playTrack(tracks.first(), tracks, playlistId = item.playlistId)
                         return@launch
                     }
-                    repository.resolveSearchPlayableTrack(query)
+                    repository.resolveSearchPlayableTrack(query, songVersionsOnly = prefs.songVersionsOnly)
                 }
                 item.kind == MediaKind.ALBUM && !item.browseId.isNullOrBlank() -> {
                     val page = repository.loadAlbum(item.browseId).getOrNull()
                     if (page != null && page.tracks.isNotEmpty()) {
-                        playTrack(page.tracks.first(), page.tracks)
+                        val tracks = SongVersionFilter.filterTracks(page.tracks, prefs.songVersionsOnly)
+                        playTrack(tracks.first(), tracks, playlistId = item.playlistId)
                         return@launch
                     }
-                    repository.resolveSearchPlayableTrack(query)
+                    repository.resolveSearchPlayableTrack(query, songVersionsOnly = prefs.songVersionsOnly)
                 }
-                else -> repository.resolveSearchPlayableTrack(query)
+                else -> repository.resolveSearchPlayableTrack(query, songVersionsOnly = prefs.songVersionsOnly)
             }
 
             if (resolvedTrack != null) {
@@ -170,6 +182,7 @@ class MusicPlayerController(
                             title = card.title,
                             artist = card.subtitle.substringBefore(" •").ifBlank { "YouTube Music" },
                             thumbnailUrl = card.thumbnailUrl,
+                            musicVideoType = card.musicVideoType,
                         )
                     }
                 }.ifEmpty { listOf(resolvedTrack) }
@@ -185,10 +198,17 @@ class MusicPlayerController(
         }
     }
 
-    fun playTrack(track: Track, queue: List<Track> = emptyList(), startPositionMs: Long = 0L) {
+    fun playTrack(
+        track: Track,
+        queue: List<Track> = emptyList(),
+        startPositionMs: Long = 0L,
+        playlistId: String? = null,
+    ) {
+        playbackReporter.flushFinal(_state.value.positionMs)
         resolveJob?.cancel()
         excludedClientsForCurrent.clear()
         retryCountForCurrent = 0
+        activePlaylistId = playlistId ?: activePlaylistId.takeIf { queue.isEmpty() }
 
         val normalizedQueue = if (queue.isNotEmpty()) {
             if (queue.any { it.id == track.id }) queue else listOf(track) + queue
@@ -217,16 +237,44 @@ class MusicPlayerController(
         scope.launch { preferencesRepository.recordRecent(track) }
         loadLyricsForVideo(track.id)
 
+        val currentPlaylistId = activePlaylistId
         resolveJob = scope.launch {
             val prefs = preferencesRepository.preferences.first()
-            resolveAndStart(track, prefs.audioQuality, startPositionMs)
-
-            if (normalizedQueue.size <= 1) {
-                val related = repository.loadWatchQueue(track.id)
-                if (related.isNotEmpty()) {
+            var targetTrack = track
+            if (prefs.songVersionsOnly && SongVersionFilter.isVideoVersion(track.musicVideoType, track.title)) {
+                val songVersion = repository.resolveSongVersion(track)
+                if (songVersion != null && songVersion.id != track.id) {
+                    targetTrack = songVersion
                     _state.update { current ->
                         if (current.currentTrack.id == track.id) {
-                            val merged = (listOf(track) + related.filterNot { it.id == track.id }).distinctBy { it.id }
+                            val updatedQueue = current.queue.map { queued ->
+                                if (queued.id == track.id) songVersion else queued
+                            }
+                            current.copy(
+                                currentTrack = songVersion,
+                                queue = updatedQueue,
+                                durationMs = (songVersion.durationSeconds ?: 0).toLong() * 1000L,
+                            )
+                        } else {
+                            current
+                        }
+                    }
+                    loadLyricsForVideo(songVersion.id)
+                }
+            }
+
+            resolveAndStart(targetTrack, prefs.audioQuality, startPositionMs)
+
+            if (normalizedQueue.size <= 1) {
+                val related = repository.loadWatchQueue(
+                    videoId = targetTrack.id,
+                    playlistId = currentPlaylistId,
+                    songVersionsOnly = prefs.songVersionsOnly,
+                )
+                if (related.isNotEmpty()) {
+                    _state.update { current ->
+                        if (current.currentTrack.id == targetTrack.id) {
+                            val merged = (listOf(targetTrack) + related.filterNot { it.id == targetTrack.id }).distinctBy { it.id }
                             current.copy(queue = merged, currentIndex = 0)
                         } else {
                             current
@@ -262,6 +310,13 @@ class MusicPlayerController(
             withContext(Dispatchers.Main.immediate) {
                 PlaybackEngineBridge.playStream(player, track, playable, startPositionMs)
             }
+
+            playbackReporter.onStreamStarted(
+                videoId = track.id,
+                playable = playable,
+                playlistId = activePlaylistId,
+                startPositionMs = startPositionMs,
+            )
 
             _state.update {
                 it.copy(
@@ -384,6 +439,7 @@ class MusicPlayerController(
     fun seekTo(positionMs: Long) {
         val current = _state.value
         val clamped = positionMs.coerceIn(0L, current.durationMs.coerceAtLeast(1L))
+        playbackReporter.onSeek(fromPositionMs = current.positionMs, toPositionMs = clamped)
         _state.update { it.copy(positionMs = clamped) }
         if (current.isPreviewTrack) return
 
@@ -440,6 +496,7 @@ class MusicPlayerController(
 
     private fun handleTrackEnded() {
         val current = _state.value
+        playbackReporter.flushFinal(current.durationMs.takeIf { it > 0L } ?: current.positionMs)
         val nextIdx = QueueManager.nextIndex(
             currentIndex = current.currentIndex,
             size = current.queue.size,
@@ -462,6 +519,7 @@ class MusicPlayerController(
                 if (player != null) {
                     val pos = player.currentPosition.coerceAtLeast(0L)
                     val dur = player.duration.takeIf { it > 0L } ?: _state.value.durationMs
+                    playbackReporter.onPositionUpdated(pos)
                     _state.update { it.copy(positionMs = pos, durationMs = dur) }
                 }
                 delay(250L)
@@ -475,6 +533,7 @@ class MusicPlayerController(
     }
 
     fun release() {
+        playbackReporter.release()
         resolveJob?.cancel()
         positionTickerJob?.cancel()
         lyricsJob?.cancel()
