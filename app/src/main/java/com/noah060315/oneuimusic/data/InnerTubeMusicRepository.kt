@@ -54,9 +54,11 @@ import com.noah060315.oneuimusic.data.model.TimedLyricLine
 import com.noah060315.oneuimusic.data.model.Track
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.isSuccess
+import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -75,7 +77,11 @@ import kotlinx.serialization.json.Json
 class InnerTubeMusicRepository(context: Context) {
 
     private val appContext = context.applicationContext
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json {
+        isLenient = true
+        ignoreUnknownKeys = true
+        explicitNulls = false
+    }
     private val sessionStore = AccountSessionStore(appContext)
 
     private val logger = InnerTubeLogger { event ->
@@ -89,6 +95,9 @@ class InnerTubeMusicRepository(context: Context) {
 
     private val httpClient = HttpClient(OkHttp) {
         expectSuccess = false
+        install(ContentNegotiation) {
+            json(json)
+        }
     }
 
     val innerTube: InnerTube = InnerTube(httpClient = httpClient)
