@@ -53,12 +53,14 @@ object MusicMapper {
 
         val listenAgainItems = listenAgainSection?.items
             ?.mapNotNull { it.toMediaCardItem(defaultBadge = "Hi-Res") }
+            ?.distinctBy { it.id }
             ?.take(12)
             .orEmpty()
             .ifEmpty { SampleCatalog.defaultListenAgain }
 
         val mixedItems = mixedSection?.items
             ?.mapNotNull { it.toMediaCardItem(defaultBadge = "Daily Mix") }
+            ?.distinctBy { it.id }
             ?.take(8)
             .orEmpty()
             .ifEmpty { SampleCatalog.defaultMixedForYou }
@@ -82,24 +84,42 @@ object MusicMapper {
      * mapped to real YouTube Music chip `params` when available, followed by additional YTM chips.
      */
     fun mapMoodChips(remoteChips: List<BrowseLink>): List<MoodChip> {
+        val usedIndices = mutableSetOf<Int>()
         val usedIds = mutableSetOf<String>()
         val result = mutableListOf<MoodChip>()
 
+        fun uniqueChipId(base: String): String {
+            val sanitized = base.ifBlank { "chip" }
+            if (usedIds.add(sanitized)) return sanitized
+            var suffix = 2
+            while (!usedIds.add("${sanitized}_$suffix")) {
+                suffix++
+            }
+            return "${sanitized}_$suffix"
+        }
+
         preferredChipKeywords.forEach { (displayLabel, keywords) ->
-            val match = remoteChips.firstOrNull { chip ->
+            val matchIndex = remoteChips.indexOfFirst { chip ->
                 keywords.any { kw -> chip.title.contains(kw, ignoreCase = true) }
             }
+            val match = remoteChips.getOrNull(matchIndex)
+            val slug = displayLabel.lowercase().replace(' ', '_')
             if (match != null) {
-                usedIds += match.id
+                usedIndices += matchIndex
+                val rawId = if (match.id.isNotBlank() && match.id != "FEmusic_home") {
+                    "${match.id}_$slug"
+                } else {
+                    slug
+                }
                 result += MoodChip(
-                    id = match.id.ifBlank { displayLabel.lowercase().replace(' ', '_') },
+                    id = uniqueChipId(rawId),
                     label = displayLabel,
                     params = match.params,
                     fallbackQuery = match.title,
                 )
             } else {
                 result += MoodChip(
-                    id = displayLabel.lowercase().replace(' ', '_'),
+                    id = uniqueChipId(slug),
                     label = displayLabel,
                     params = null,
                     fallbackQuery = "$displayLabel music mix",
@@ -108,11 +128,17 @@ object MusicMapper {
         }
 
         remoteChips
-            .filterNot { it.id in usedIds }
+            .filterIndexed { index, _ -> index !in usedIndices }
             .take(8)
             .forEach { chip ->
+                val slug = chip.title.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+                val rawId = when {
+                    !chip.params.isNullOrBlank() -> "chip_${slug.ifBlank { chip.id }}_${chip.params.hashCode().toUInt()}"
+                    chip.id.isNotBlank() && chip.id != "FEmusic_home" -> "${chip.id}_$slug"
+                    else -> "chip_$slug"
+                }
                 result += MoodChip(
-                    id = chip.id.ifBlank { chip.title.lowercase().replace(' ', '_') },
+                    id = uniqueChipId(rawId),
                     label = chip.title,
                     params = chip.params,
                     fallbackQuery = "${chip.title} music",
@@ -134,6 +160,7 @@ object MusicMapper {
             durationSeconds = durationSeconds,
             qualityLabel = defaultQuality,
             isDolbyAtmos = false,
+            playlistSetVideoId = playlistSetVideoId,
         )
     }
 
@@ -199,20 +226,24 @@ object MusicMapper {
             playlistId = null,
             fallbackSearchQuery = title,
         )
-        is BrowseLink -> MediaCardItem(
-            id = "link_$id",
-            title = title,
-            subtitle = "Mood & Genre",
-            badge = null,
-            thumbnailUrl = upgradeThumbnail(thumbnail),
-            kind = MediaKind.PLAYLIST,
-            videoId = null,
-            browseId = id.takeIf { it.isNotBlank() },
-            playlistId = null,
-            fallbackSearchQuery = "$title music",
-            accentStart = color,
-            accentEnd = 0xFF1A1A28L,
-        )
+        is BrowseLink -> {
+            val slug = title.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+            val suffix = params?.takeIf { it.isNotBlank() }?.hashCode()?.toUInt()?.toString() ?: slug
+            MediaCardItem(
+                id = "link_${id}_$suffix",
+                title = title,
+                subtitle = "Mood & Genre",
+                badge = null,
+                thumbnailUrl = upgradeThumbnail(thumbnail),
+                kind = MediaKind.PLAYLIST,
+                videoId = null,
+                browseId = id.takeIf { it.isNotBlank() },
+                playlistId = null,
+                fallbackSearchQuery = "$title music",
+                accentStart = color,
+                accentEnd = 0xFF1A1A28L,
+            )
+        }
         is EpisodeItem -> MediaCardItem(
             id = "ep_$id",
             title = title,
@@ -240,7 +271,7 @@ object MusicMapper {
     }
 
     fun Section.toFeedSection(): FeedSection? {
-        val mapped = items.mapNotNull { it.toMediaCardItem() }
+        val mapped = items.mapNotNull { it.toMediaCardItem() }.distinctBy { it.id }
         if (mapped.isEmpty()) return null
         return FeedSection(
             title = title?.takeIf { it.isNotBlank() } ?: "Recommended",

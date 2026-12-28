@@ -40,6 +40,7 @@ import com.noah060315.oneuimusic.ui.screens.HomeScreen
 import com.noah060315.oneuimusic.ui.screens.MenuScreen
 import com.noah060315.oneuimusic.ui.screens.NowPlayingSheet
 import com.noah060315.oneuimusic.ui.screens.SearchScreen
+import com.noah060315.oneuimusic.ui.screens.WebViewLoginScreen
 import com.noah060315.oneuimusic.ui.theme.OneUiMotion
 import com.noah060315.oneuimusic.ui.theme.OneUiShapes
 import com.noah060315.oneuimusic.ui.theme.OneUiSpacing
@@ -54,6 +55,7 @@ fun MainScreen(
     val colors = OneUiTheme.colors
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val isSearchOpen by viewModel.isSearchOpen.collectAsStateWithLifecycle()
+    val isLoginOpen by viewModel.isLoginOpen.collectAsStateWithLifecycle()
     val isNowPlayingOpen by viewModel.isNowPlayingOpen.collectAsStateWithLifecycle()
     val homeState by viewModel.homeState.collectAsStateWithLifecycle()
     val discoverState by viewModel.discoverState.collectAsStateWithLifecycle()
@@ -61,12 +63,15 @@ fun MainScreen(
     val detailState by viewModel.detailState.collectAsStateWithLifecycle()
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
+    val accountState by viewModel.accountState.collectAsStateWithLifecycle()
+    val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
 
     BackHandler(
-        enabled = isNowPlayingOpen || detailState.isVisible || isSearchOpen || selectedTab != MainTab.HOME,
+        enabled = isNowPlayingOpen || isLoginOpen || detailState.isVisible || isSearchOpen || selectedTab != MainTab.HOME,
     ) {
         when {
             isNowPlayingOpen -> viewModel.closeNowPlaying()
+            isLoginOpen -> viewModel.closeLogin()
             detailState.isVisible -> viewModel.closeDetail()
             isSearchOpen -> viewModel.closeSearch()
             selectedTab != MainTab.HOME -> viewModel.selectTab(MainTab.HOME)
@@ -80,16 +85,33 @@ fun MainScreen(
     ) {
         // Active Top-Level Screen or Overlay
         when {
-            detailState.isVisible -> DetailScreen(
-                detail = detailState.data,
-                isLoading = detailState.isLoading,
-                errorMessage = detailState.errorMessage,
-                currentPlayingTrackId = playerState.currentTrack.id.takeIf { !playerState.isPreviewTrack },
-                onBackClick = viewModel::closeDetail,
-                onPlayAll = { tracks -> if (tracks.isNotEmpty()) viewModel.playTrack(tracks.first(), tracks) },
-                onShufflePlay = viewModel::playShuffled,
-                onTrackClick = viewModel::playTrack,
+            isLoginOpen -> WebViewLoginScreen(
+                isAuthenticating = accountState.isAuthenticating,
+                errorMessage = accountState.errorMessage,
+                onSignedIn = viewModel::onGoogleSignedIn,
+                onBackClick = viewModel::closeLogin,
             )
+            detailState.isVisible -> {
+                val detailId = detailState.data?.id?.removePrefix("VL")
+                DetailScreen(
+                    detail = detailState.data,
+                    isLoading = detailState.isLoading,
+                    errorMessage = detailState.errorMessage,
+                    currentPlayingTrackId = playerState.currentTrack.id.takeIf { !playerState.isPreviewTrack },
+                    isSignedIn = accountState.isSignedIn,
+                    isSavedPlaylist = detailId != null && detailId in accountState.library.savedPlaylistIds,
+                    isSubscribedArtist = detailId != null && detailId in accountState.library.subscribedArtistIds,
+                    onBackClick = viewModel::closeDetail,
+                    onPlayAll = { tracks -> if (tracks.isNotEmpty()) viewModel.playTrack(tracks.first(), tracks) },
+                    onShufflePlay = viewModel::playShuffled,
+                    onTrackClick = viewModel::playTrack,
+                    onToggleSavePlaylist = viewModel::toggleSaveDetailPlaylist,
+                    onToggleSubscribeArtist = viewModel::toggleSubscribeDetailArtist,
+                    onRenamePlaylist = viewModel::renameCurrentPlaylist,
+                    onDeletePlaylist = viewModel::deleteCurrentPlaylist,
+                    onRemoveTrack = viewModel::removeTrackFromCurrentPlaylist,
+                )
+            }
             isSearchOpen -> SearchScreen(
                 query = searchState.query,
                 selectedFilter = searchState.selectedFilter,
@@ -139,6 +161,15 @@ fun MainScreen(
                     )
                     MainTab.MENU -> MenuScreen(
                         preferences = preferences,
+                        accountState = accountState,
+                        onSignInClick = viewModel::openLogin,
+                        onSignOutClick = viewModel::signOut,
+                        onSwitchAccount = viewModel::switchAccount,
+                        onRefreshLibrary = viewModel::refreshLibrary,
+                        onOpenLikedSongs = viewModel::openLikedSongsDetail,
+                        onOpenHistory = viewModel::openHistoryDetail,
+                        onOpenLibraryCard = viewModel::onCardClick,
+                        onCreatePlaylist = { title -> viewModel.createPlaylist(title) },
                         onSelectTheme = viewModel::setThemeMode,
                         onSelectAudioQuality = viewModel::setAudioQuality,
                         onPrewarmClick = viewModel::prewarmEngine,
@@ -148,64 +179,85 @@ fun MainScreen(
             }
         }
 
-        // Bottom subtle scrim behind floating overlays for crisp readability
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(170.dp)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            colors.background.copy(alpha = 0.72f),
-                            colors.background.copy(alpha = 0.94f),
+        if (!isLoginOpen) {
+            // Bottom subtle scrim behind floating overlays for crisp readability
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(170.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                colors.background.copy(alpha = 0.72f),
+                                colors.background.copy(alpha = 0.94f),
+                            ),
                         ),
                     ),
-                ),
-        )
+            )
 
-        // Floating Mini-Player + Floating Capsule Bottom Nav
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(bottom = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            playerState.errorMessage?.let { msg ->
-                Box(
-                    modifier = Modifier
-                        .padding(horizontal = 20.dp, vertical = 6.dp)
-                        .clip(OneUiShapes.Pill)
-                        .background(colors.functionalRed.copy(alpha = 0.92f))
-                        .clickable { viewModel.dismissError() }
-                        .padding(horizontal = 16.dp, vertical = 7.dp),
-                ) {
-                    Text(
-                        text = msg,
-                        color = Color.White,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 2,
-                    )
+            // Floating Mini-Player + Floating Capsule Bottom Nav
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                statusMessage?.let { msg ->
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = 20.dp, vertical = 6.dp)
+                            .clip(OneUiShapes.Pill)
+                            .background(colors.primary.copy(alpha = 0.94f))
+                            .clickable { viewModel.dismissStatus() }
+                            .padding(horizontal = 16.dp, vertical = 7.dp),
+                    ) {
+                        Text(
+                            text = msg,
+                            color = Color.White,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                        )
+                    }
                 }
+
+                playerState.errorMessage?.let { msg ->
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = 20.dp, vertical = 6.dp)
+                            .clip(OneUiShapes.Pill)
+                            .background(colors.functionalRed.copy(alpha = 0.92f))
+                            .clickable { viewModel.dismissError() }
+                            .padding(horizontal = 16.dp, vertical = 7.dp),
+                    ) {
+                        Text(
+                            text = msg,
+                            color = Color.White,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                        )
+                    }
+                }
+
+                OneUiMiniPlayer(
+                    playerState = playerState,
+                    onOpenNowPlaying = viewModel::openNowPlaying,
+                    onTogglePlayPause = viewModel::togglePlayPause,
+                    onSkipNext = viewModel::skipNext,
+                )
+
+                Spacer(modifier = Modifier.height(OneUiSpacing.MiniPlayerGapAboveNav))
+
+                OneUiFloatingBottomNav(
+                    selectedTab = selectedTab,
+                    onSelectTab = viewModel::selectTab,
+                )
             }
-
-            OneUiMiniPlayer(
-                playerState = playerState,
-                onOpenNowPlaying = viewModel::openNowPlaying,
-                onTogglePlayPause = viewModel::togglePlayPause,
-                onSkipNext = viewModel::skipNext,
-            )
-
-            Spacer(modifier = Modifier.height(OneUiSpacing.MiniPlayerGapAboveNav))
-
-            OneUiFloatingBottomNav(
-                selectedTab = selectedTab,
-                onSelectTab = viewModel::selectTab,
-            )
         }
 
         // Full-screen animated Now Playing Sheet
@@ -220,10 +272,16 @@ fun MainScreen(
                 animationSpec = tween(durationMillis = 300, easing = OneUiMotion.SineInOut90),
             ) + fadeOut(tween(180)),
         ) {
-            val isLiked = preferences.likedTracks.any { it.id == playerState.currentTrack.id }
+            val isLiked = if (accountState.isSignedIn && !playerState.isPreviewTrack) {
+                playerState.currentTrack.id in accountState.library.likedSongIds
+            } else {
+                preferences.likedTracks.any { it.id == playerState.currentTrack.id }
+            }
             NowPlayingSheet(
                 playerState = playerState,
                 isLiked = isLiked,
+                isSignedIn = accountState.isSignedIn,
+                playlists = accountState.library.playlists,
                 onDismiss = viewModel::closeNowPlaying,
                 onTogglePlayPause = viewModel::togglePlayPause,
                 onSkipNext = viewModel::skipNext,
@@ -232,6 +290,8 @@ fun MainScreen(
                 onToggleShuffle = viewModel::toggleShuffle,
                 onCycleRepeat = viewModel::cycleRepeatMode,
                 onToggleLike = viewModel::toggleLikeCurrent,
+                onAddToPlaylist = viewModel::addTrackToPlaylist,
+                onCreatePlaylistWithTrack = { title, track -> viewModel.createPlaylist(title, track.id) },
                 onSelectQueueTrack = { track -> viewModel.playTrack(track, playerState.queue) },
             )
         }

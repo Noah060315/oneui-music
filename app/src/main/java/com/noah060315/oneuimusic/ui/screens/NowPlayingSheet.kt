@@ -28,6 +28,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -38,11 +40,14 @@ import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,6 +66,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.testTag
+import com.noah060315.oneuimusic.data.model.MediaCardItem
 import com.noah060315.oneuimusic.data.model.RepeatMode
 import com.noah060315.oneuimusic.data.model.Track
 import com.noah060315.oneuimusic.data.model.formatDurationMillis
@@ -85,6 +92,8 @@ private enum class NowPlayingTab(val label: String) {
 fun NowPlayingSheet(
     playerState: PlayerUiState,
     isLiked: Boolean,
+    isSignedIn: Boolean = false,
+    playlists: List<MediaCardItem> = emptyList(),
     onDismiss: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
@@ -93,11 +102,138 @@ fun NowPlayingSheet(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleLike: () -> Unit,
+    onAddToPlaylist: (String, Track) -> Unit = { _, _ -> },
+    onCreatePlaylistWithTrack: (String, Track) -> Unit = { _, _ -> },
     onSelectQueueTrack: (Track) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = OneUiTheme.colors
     var selectedTab by remember { mutableStateOf(NowPlayingTab.PLAYER) }
+    var showPlaylistPicker by remember { mutableStateOf(false) }
+    var newPlaylistName by remember { mutableStateOf("") }
+
+    if (showPlaylistPicker) {
+        val currentTrack = playerState.currentTrack
+        val selectablePlaylists = playlists.filter {
+            val pid = it.playlistId ?: it.browseId?.removePrefix("VL")
+            !pid.isNullOrBlank() && pid != "LM"
+        }
+        AlertDialog(
+            onDismissRequest = { showPlaylistPicker = false },
+            containerColor = colors.surface,
+            title = { Text("Add to playlist", color = colors.onSurfaceHighest) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = newPlaylistName,
+                            onValueChange = { newPlaylistName = it },
+                            singleLine = true,
+                            label = { Text("New playlist") },
+                            modifier = Modifier.weight(1f),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .oneUiRecoilClickable(
+                                    scaleDown = OneUiMotion.RecoilButtonScale,
+                                    shape = CircleShape,
+                                    onClick = {
+                                        val clean = newPlaylistName.trim()
+                                        if (clean.isNotEmpty()) {
+                                            onCreatePlaylistWithTrack(clean, currentTrack)
+                                            newPlaylistName = ""
+                                            showPlaylistPicker = false
+                                        }
+                                    },
+                                )
+                                .background(colors.primary, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "Create playlist and add song",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+
+                    if (selectablePlaylists.isEmpty()) {
+                        Text(
+                            text = "No playlists yet. Create one above to save this song.",
+                            color = colors.onSurfaceLowest,
+                            fontSize = 13.5.sp,
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            itemsIndexed(
+                                items = selectablePlaylists,
+                                key = { idx, item -> "${idx}_${item.id}" },
+                            ) { _, item ->
+                                val pid = item.playlistId ?: item.browseId?.removePrefix("VL") ?: return@itemsIndexed
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .clip(OneUiShapes.MiniThumb)
+                                        .oneUiRecoilClickable(
+                                            scaleDown = OneUiMotion.RecoilListScale,
+                                            shape = OneUiShapes.MiniThumb,
+                                            onClick = {
+                                                onAddToPlaylist(pid, currentTrack)
+                                                showPlaylistPicker = false
+                                            },
+                                        )
+                                        .padding(horizontal = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    ArtworkCard(
+                                        imageUrl = item.thumbnailUrl,
+                                        title = item.title,
+                                        size = 36.dp,
+                                        shape = OneUiShapes.MiniThumb,
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.title,
+                                            color = colors.onSurfaceHighest,
+                                            fontSize = 14.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = item.subtitle,
+                                            color = colors.onSurfaceLowest,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPlaylistPicker = false }) {
+                    Text("Close", color = colors.primaryHigh)
+                }
+            },
+        )
+    }
 
     Box(
         modifier = modifier
@@ -205,6 +341,7 @@ fun NowPlayingSheet(
                     NowPlayingTab.PLAYER -> PlayerControlPane(
                         playerState = playerState,
                         isLiked = isLiked,
+                        showAddToPlaylist = isSignedIn && !playerState.isPreviewTrack,
                         onTogglePlayPause = onTogglePlayPause,
                         onSkipNext = onSkipNext,
                         onSkipPrevious = onSkipPrevious,
@@ -212,6 +349,7 @@ fun NowPlayingSheet(
                         onToggleShuffle = onToggleShuffle,
                         onCycleRepeat = onCycleRepeat,
                         onToggleLike = onToggleLike,
+                        onOpenPlaylistPicker = { showPlaylistPicker = true },
                     )
                     NowPlayingTab.LYRICS -> LyricsPane(
                         playerState = playerState,
@@ -231,6 +369,7 @@ fun NowPlayingSheet(
 private fun PlayerControlPane(
     playerState: PlayerUiState,
     isLiked: Boolean,
+    showAddToPlaylist: Boolean,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
@@ -238,6 +377,7 @@ private fun PlayerControlPane(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleLike: () -> Unit,
+    onOpenPlaylistPicker: () -> Unit,
 ) {
     val colors = OneUiTheme.colors
     var isDragging by remember { mutableStateOf(false) }
@@ -298,10 +438,31 @@ private fun PlayerControlPane(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            if (showAddToPlaylist) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("now_playing_add_to_playlist")
+                        .oneUiRecoilClickable(
+                            scaleDown = OneUiMotion.RecoilButtonScale,
+                            shape = CircleShape,
+                            onClick = onOpenPlaylistPicker,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                        contentDescription = "Add to playlist",
+                        tint = colors.onSurfaceLow,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+            }
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(48.dp)
+                    .testTag("now_playing_like_button")
                     .oneUiRecoilClickable(
                         scaleDown = OneUiMotion.RecoilButtonScale,
                         shape = CircleShape,

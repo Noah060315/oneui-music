@@ -27,6 +27,7 @@ data class Track(
     val durationSeconds: Int? = null,
     val qualityLabel: String = "Hi-Res",
     val isDolbyAtmos: Boolean = false,
+    val playlistSetVideoId: String? = null,
 ) {
     val subtitleText: String
         get() = if (qualityLabel.isNotBlank()) "$artist • $qualityLabel" else artist
@@ -93,6 +94,7 @@ data class DetailPageData(
     val thumbnailUrl: String? = null,
     val tracks: List<Track>,
     val kind: MediaKind,
+    val isUserEditablePlaylist: Boolean = false,
 )
 
 data class TimedLyricLine(
@@ -106,6 +108,140 @@ data class LyricsState(
     val syncedLines: List<TimedLyricLine> = emptyList(),
     val plainText: String? = null,
 )
+
+@Serializable
+data class AccountSession(
+    val cookie: String,
+    val visitorData: String? = null,
+    val dataSyncId: String? = null,
+    val authUser: String = "0",
+    val pageId: String? = null,
+    val accountName: String? = null,
+    val email: String? = null,
+    val channelHandle: String? = null,
+    val avatarUrl: String? = null,
+) {
+    val hasValidAuthCookie: Boolean
+        get() = AuthValidation.hasAuthCookie(cookie)
+}
+
+data class AccountProfile(
+    val name: String,
+    val email: String? = null,
+    val channelHandle: String? = null,
+    val avatarUrl: String? = null,
+    val authUser: String = "0",
+    val pageId: String? = null,
+)
+
+data class AccountOption(
+    val id: String,
+    val name: String,
+    val byline: String? = null,
+    val channelHandle: String? = null,
+    val avatarUrl: String? = null,
+    val isSelected: Boolean = false,
+    val pageId: String? = null,
+    val dataSyncId: String? = null,
+)
+
+data class AccountLibraryData(
+    val likedSongs: List<Track> = emptyList(),
+    val playlists: List<MediaCardItem> = emptyList(),
+    val albums: List<MediaCardItem> = emptyList(),
+    val artists: List<MediaCardItem> = emptyList(),
+    val history: List<Track> = emptyList(),
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null,
+) {
+    val likedSongIds: Set<String>
+        get() = likedSongs.mapTo(mutableSetOf()) { it.id }
+
+    val savedPlaylistIds: Set<String>
+        get() = playlists.mapNotNull { it.playlistId ?: it.browseId?.removePrefix("VL") }.toSet()
+
+    val subscribedArtistIds: Set<String>
+        get() = artists.mapNotNull { it.browseId }.toSet()
+}
+
+data class AccountState(
+    val isSignedIn: Boolean = false,
+    val isAuthenticating: Boolean = false,
+    val profile: AccountProfile? = null,
+    val availableAccounts: List<AccountOption> = emptyList(),
+    val library: AccountLibraryData = AccountLibraryData(),
+    val errorMessage: String? = null,
+)
+
+object AuthValidation {
+    private val allowedHostSuffixes = listOf(
+        ".google.com",
+        ".youtube.com",
+        ".googleusercontent.com",
+        ".gstatic.com",
+        ".googleapis.com",
+    )
+    private val allowedExactHosts = setOf(
+        "google.com",
+        "accounts.google.com",
+        "myaccount.google.com",
+        "youtube.com",
+        "music.youtube.com",
+        "accounts.youtube.com",
+        "m.youtube.com",
+        "consent.youtube.com",
+        "consent.google.com",
+    )
+
+    fun parseCookies(cookieHeader: String?): Map<String, String> {
+        if (cookieHeader.isNullOrBlank()) return emptyMap()
+        val result = LinkedHashMap<String, String>()
+        cookieHeader.split(';').forEach { part ->
+            val trimmed = part.trim()
+            val eqIdx = trimmed.indexOf('=')
+            if (eqIdx > 0) {
+                val key = trimmed.substring(0, eqIdx).trim()
+                val value = trimmed.substring(eqIdx + 1).trim()
+                if (key.isNotEmpty() && value.isNotEmpty()) {
+                    result[key] = value
+                }
+            }
+        }
+        return result
+    }
+
+    fun hasAuthCookie(cookieHeader: String?): Boolean {
+        val map = parseCookies(cookieHeader)
+        return !map["SAPISID"].isNullOrBlank() || !map["__Secure-3PAPISID"].isNullOrBlank()
+    }
+
+    fun isAllowedAuthUrl(scheme: String?, host: String?): Boolean {
+        if (!scheme.equals("https", ignoreCase = true)) return false
+        val normalizedHost = host?.trim()?.lowercase() ?: return false
+        if (normalizedHost in allowedExactHosts) return true
+        return allowedHostSuffixes.any { normalizedHost.endsWith(it) }
+    }
+
+    fun sanitizePlaylistTitle(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        return trimmed.take(MAX_PLAYLIST_TITLE_LENGTH)
+    }
+
+    fun sanitizeYtCfgValue(rawJsResult: String?): String? {
+        if (rawJsResult.isNullOrBlank() || rawJsResult == "null" || rawJsResult == "undefined") {
+            return null
+        }
+        val unquoted = rawJsResult.trim()
+            .removeSurrounding("\"")
+            .replace("\\\"", "\"")
+            .replace("\\\\", "\\")
+            .trim()
+        return unquoted.takeIf { it.isNotEmpty() && it != "null" && it != "undefined" }
+    }
+
+    private const val MAX_PLAYLIST_TITLE_LENGTH = 150
+}
 
 enum class RepeatMode {
     OFF,

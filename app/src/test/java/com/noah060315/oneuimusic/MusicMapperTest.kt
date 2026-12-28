@@ -105,4 +105,25 @@ class MusicMapperTest {
         assertEquals("2:05", formatDurationSeconds(125))
         assertEquals("--:--", formatDurationSeconds(null))
     }
+
+    @Test
+    fun mapsSharedBrowseIdChipsAndLinksToUniqueIds() {
+        val chips = listOf(
+            BrowseLink(id = "FEmusic_home", title = "Energize", params = "p1"),
+            BrowseLink(id = "FEmusic_home", title = "Feel good", params = "p2"),
+            BrowseLink(id = "FEmusic_home", title = "Relax", params = "p3"),
+            BrowseLink(id = "FEmusic_home", title = "Sleep", params = "p4"),
+            BrowseLink(id = "FEmusic_home", title = "Workout", params = "p5"),
+            BrowseLink(id = "FEmusic_home", title = "Focus", params = "p6"),
+        )
+        val mappedChips = MusicMapper.mapMoodChips(chips)
+        assertEquals(6, mappedChips.size)
+        assertEquals(mappedChips.size, mappedChips.map { it.id }.toSet().size)
+
+        val moodLinks = listOf(
+            BrowseLink(id = "FEmusic_moods_and_genres_category", title = "Pop", params = "m1"),
+            BrowseLink(id = "FEmusic_moods_and_genres_category", title = "Rock", params = "m2"),
+        ).mapNotNull { it.toMediaCardItem() }
+        assertEquals(2, moodLinks.map { it.id }.toSet().size)
+    }
 }

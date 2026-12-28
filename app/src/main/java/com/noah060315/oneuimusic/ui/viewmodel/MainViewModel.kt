@@ -8,6 +8,8 @@ import com.noah060315.oneuimusic.data.InnerTubeMusicRepository
 import com.noah060315.oneuimusic.data.SampleCatalog
 import com.noah060315.oneuimusic.data.UserPreferences
 import com.noah060315.oneuimusic.data.UserPreferencesRepository
+import com.noah060315.oneuimusic.data.model.AccountOption
+import com.noah060315.oneuimusic.data.model.AccountState
 import com.noah060315.oneuimusic.data.model.DetailPageData
 import com.noah060315.oneuimusic.data.model.DiscoverFeedData
 import com.noah060315.oneuimusic.data.model.HeroBannerSlide
@@ -64,6 +66,7 @@ class MainViewModel(
 ) : ViewModel() {
 
     val playerState: StateFlow<PlayerUiState> = playerController.state
+    val accountState: StateFlow<AccountState> = repository.accountState
 
     val preferences: StateFlow<UserPreferences> = preferencesRepository.preferences.stateIn(
         scope = viewModelScope,
@@ -76,6 +79,9 @@ class MainViewModel(
 
     private val _isSearchOpen = MutableStateFlow(false)
     val isSearchOpen: StateFlow<Boolean> = _isSearchOpen.asStateFlow()
+
+    private val _isLoginOpen = MutableStateFlow(false)
+    val isLoginOpen: StateFlow<Boolean> = _isLoginOpen.asStateFlow()
 
     private val _isNowPlayingOpen = MutableStateFlow(false)
     val isNowPlayingOpen: StateFlow<Boolean> = _isNowPlayingOpen.asStateFlow()
@@ -92,24 +98,283 @@ class MainViewModel(
     private val _detailState = MutableStateFlow(DetailUiState())
     val detailState: StateFlow<DetailUiState> = _detailState.asStateFlow()
 
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
     private var searchJob: Job? = null
+    private var statusJob: Job? = null
     private var discoverLoaded = false
 
     init {
         refreshHome()
+        if (repository.accountState.value.isSignedIn) {
+            viewModelScope.launch {
+                repository.refreshAccountIfSignedIn()
+            }
+        }
+    }
+
+    private fun showStatus(message: String) {
+        statusJob?.cancel()
+        _statusMessage.value = message
+        statusJob = viewModelScope.launch {
+            delay(2_600L)
+            _statusMessage.value = null
+        }
+    }
+
+    fun dismissStatus() {
+        statusJob?.cancel()
+        _statusMessage.value = null
     }
 
     fun selectTab(tab: MainTab) {
         _selectedTab.value = tab
         _isSearchOpen.value = false
+        _isLoginOpen.value = false
         _detailState.update { it.copy(isVisible = false) }
         if (tab == MainTab.DISCOVER && !discoverLoaded) {
             loadDiscover()
         }
     }
 
+    fun openLogin() {
+        _isNowPlayingOpen.value = false
+        _isSearchOpen.value = false
+        _detailState.update { it.copy(isVisible = false) }
+        _isLoginOpen.value = true
+    }
+
+    fun closeLogin() {
+        _isLoginOpen.value = false
+    }
+
+    fun onGoogleSignedIn(
+        cookie: String,
+        visitorData: String?,
+        dataSyncId: String?,
+        authUser: String,
+    ) {
+        viewModelScope.launch {
+            val result = repository.signInWithCookies(cookie, visitorData, dataSyncId, authUser)
+            result.onSuccess { profile ->
+                _isLoginOpen.value = false
+                showStatus("Signed in as ${profile.name}")
+                refreshHome()
+                repository.loadAccountLibrary()
+            }.onFailure { err ->
+                showStatus(err.message ?: "Sign-in failed")
+            }
+        }
+    }
+
+    fun switchAccount(option: AccountOption) {
+        viewModelScope.launch {
+            repository.switchAccount(option)
+                .onSuccess { profile ->
+                    showStatus("Switched to ${profile.name}")
+                    refreshHome()
+                    repository.loadAccountLibrary()
+                }
+                .onFailure { err ->
+                    showStatus(err.message ?: "Could not switch account")
+                }
+        }
+    }
+
+    fun signOut() {
+        viewModelScope.launch {
+            repository.signOut()
+            showStatus("Signed out of YouTube Music")
+            refreshHome()
+        }
+    }
+
+    fun refreshLibrary() {
+        if (!accountState.value.isSignedIn) return
+        viewModelScope.launch {
+            repository.loadAccountLibrary()
+                .onFailure { err ->
+                    showStatus(err.message ?: "Could not refresh library")
+                }
+        }
+    }
+
+    fun openLikedSongsDetail() {
+        val liked = accountState.value.library.likedSongs
+        if (accountState.value.isSignedIn) {
+            openDetail { repository.loadPlaylist("LM") }
+        } else {
+            val local = preferences.value.likedTracks
+            _detailState.value = DetailUiState(
+                isVisible = true,
+                isLoading = false,
+                data = DetailPageData(
+                    id = "local_liked",
+                    title = "Liked songs",
+                    subtitle = "${local.size} saved tracks",
+                    thumbnailUrl = local.firstOrNull()?.thumbnailUrl,
+                    tracks = local,
+                    kind = MediaKind.PLAYLIST,
+                ),
+            )
+        }
+        if (liked.isEmpty() && accountState.value.isSignedIn) {
+            refreshLibrary()
+        }
+    }
+
+    fun openHistoryDetail() {
+        val tracks = if (accountState.value.isSignedIn) {
+            accountState.value.library.history
+        } else {
+            preferences.value.recentTracks
+        }
+        _detailState.value = DetailUiState(
+            isVisible = true,
+            isLoading = false,
+            data = DetailPageData(
+                id = "history",
+                title = "Listening history",
+                subtitle = "${tracks.size} tracks",
+                thumbnailUrl = tracks.firstOrNull()?.thumbnailUrl,
+                tracks = tracks,
+                kind = MediaKind.PLAYLIST,
+            ),
+        )
+    }
+
+    fun createPlaylist(title: String, addTrackId: String? = null) {
+        viewModelScope.launch {
+            repository.createPlaylist(title)
+                .onSuccess { playlistId ->
+                    if (!addTrackId.isNullOrBlank()) {
+                        repository.addTrackToPlaylist(playlistId, addTrackId)
+                            .onSuccess { showStatus("Created playlist and added song") }
+                            .onFailure { showStatus("Playlist created, failed to add song") }
+                    } else {
+                        showStatus("Playlist created")
+                    }
+                }
+                .onFailure { err ->
+                    showStatus(err.message ?: "Could not create playlist")
+                }
+        }
+    }
+
+    fun renameCurrentPlaylist(newTitle: String) {
+        val current = _detailState.value.data ?: return
+        if (current.kind != MediaKind.PLAYLIST) return
+        viewModelScope.launch {
+            repository.renamePlaylist(current.id, newTitle)
+                .onSuccess {
+                    _detailState.update { state ->
+                        state.copy(data = state.data?.copy(title = newTitle.trim()))
+                    }
+                    showStatus("Playlist renamed")
+                }
+                .onFailure { err ->
+                    showStatus(err.message ?: "Could not rename playlist")
+                }
+        }
+    }
+
+    fun deleteCurrentPlaylist() {
+        val current = _detailState.value.data ?: return
+        if (current.kind != MediaKind.PLAYLIST) return
+        viewModelScope.launch {
+            repository.deletePlaylist(current.id)
+                .onSuccess {
+                    closeDetail()
+                    showStatus("Playlist deleted")
+                }
+                .onFailure { err ->
+                    showStatus(err.message ?: "Could not delete playlist")
+                }
+        }
+    }
+
+    fun addTrackToPlaylist(playlistId: String, track: Track) {
+        viewModelScope.launch {
+            repository.addTrackToPlaylist(playlistId, track.id)
+                .onSuccess {
+                    showStatus("Added to playlist")
+                    repository.loadAccountLibrary()
+                }
+                .onFailure { err ->
+                    showStatus(err.message ?: "Could not add song to playlist")
+                }
+        }
+    }
+
+    fun removeTrackFromCurrentPlaylist(track: Track) {
+        val detail = _detailState.value.data ?: return
+        val setVideoId = track.playlistSetVideoId ?: return
+        viewModelScope.launch {
+            repository.removeTrackFromPlaylist(detail.id, track.id, setVideoId)
+                .onSuccess {
+                    _detailState.update { state ->
+                        val updatedTracks = state.data?.tracks?.filterNot {
+                            it.id == track.id && it.playlistSetVideoId == setVideoId
+                        }.orEmpty()
+                        state.copy(data = state.data?.copy(tracks = updatedTracks))
+                    }
+                    showStatus("Removed from playlist")
+                }
+                .onFailure { err ->
+                    showStatus(err.message ?: "Could not remove song")
+                }
+        }
+    }
+
+    fun toggleSaveDetailPlaylist() {
+        val detail = _detailState.value.data ?: return
+        if (detail.kind != MediaKind.PLAYLIST) return
+        if (!accountState.value.isSignedIn) {
+            openLogin()
+            return
+        }
+        val cleanId = detail.id.removePrefix("VL")
+        val isSaved = cleanId in accountState.value.library.savedPlaylistIds
+        viewModelScope.launch {
+            val res = if (isSaved) {
+                repository.unlikePlaylist(cleanId)
+            } else {
+                repository.likePlaylist(cleanId)
+            }
+            res.onSuccess {
+                showStatus(if (isSaved) "Removed from library" else "Saved playlist to library")
+            }.onFailure { err ->
+                showStatus(err.message ?: "Could not update playlist")
+            }
+        }
+    }
+
+    fun toggleSubscribeDetailArtist() {
+        val detail = _detailState.value.data ?: return
+        if (detail.kind != MediaKind.ARTIST) return
+        if (!accountState.value.isSignedIn) {
+            openLogin()
+            return
+        }
+        val isSubscribed = detail.id in accountState.value.library.subscribedArtistIds
+        viewModelScope.launch {
+            val res = if (isSubscribed) {
+                repository.unsubscribeArtist(detail.id)
+            } else {
+                repository.subscribeArtist(detail.id)
+            }
+            res.onSuccess {
+                showStatus(if (isSubscribed) "Unsubscribed" else "Subscribed to ${detail.title}")
+            }.onFailure { err ->
+                showStatus(err.message ?: "Could not update subscription")
+            }
+        }
+    }
+
     fun openSearch(initialQuery: String? = null) {
         _isSearchOpen.value = true
+        _isLoginOpen.value = false
         _detailState.update { it.copy(isVisible = false) }
         if (!initialQuery.isNullOrBlank()) {
             _searchState.update { it.copy(query = initialQuery) }
@@ -323,9 +588,20 @@ class MainViewModel(
     fun dismissError() = playerController.dismissError()
 
     fun toggleLikeCurrent() {
-        val track = playerState.value.currentTrack
+        val current = playerState.value
+        val track = current.currentTrack
         viewModelScope.launch {
-            preferencesRepository.toggleLiked(track)
+            if (accountState.value.isSignedIn && !current.isPreviewTrack) {
+                val isLiked = track.id in accountState.value.library.likedSongIds
+                val res = if (isLiked) repository.unlikeTrack(track) else repository.likeTrack(track)
+                res.onSuccess {
+                    showStatus(if (isLiked) "Removed from Liked songs" else "Saved to Liked songs")
+                }.onFailure { err ->
+                    showStatus(err.message ?: "Could not update like")
+                }
+            } else {
+                preferencesRepository.toggleLiked(track)
+            }
         }
     }
 

@@ -2,6 +2,7 @@ package com.noah060315.oneuimusic.data
 
 import android.content.Context
 import android.util.Log
+import android.webkit.CookieManager
 import com.metrolist.innertubex.InnerTube
 import com.metrolist.innertubex.InnerTubeLogger
 import com.metrolist.innertubex.InnerTubeLogLevel
@@ -10,10 +11,18 @@ import com.metrolist.innertubex.extraction.ContentHints
 import com.metrolist.innertubex.extraction.PlayableStream
 import com.metrolist.innertubex.extraction.YouTubeStreams
 import com.metrolist.innertubex.extraction.potoken.WebViewTokenProvider
+import com.metrolist.innertubex.models.YouTubeClient
+import com.metrolist.innertubex.models.response.AccountMenuResponse
+import com.metrolist.innertubex.models.response.AccountsListResponse
+import com.metrolist.innertubex.models.response.CreatePlaylistResponse
+import com.metrolist.innertubex.pages.AlbumItem
+import com.metrolist.innertubex.pages.ArtistItem
+import com.metrolist.innertubex.pages.PlaylistItem
 import com.metrolist.innertubex.pages.SearchFilter
 import com.metrolist.innertubex.pages.SongItem
 import com.metrolist.innertubex.pages.albumPage
 import com.metrolist.innertubex.pages.artistPage
+import com.metrolist.innertubex.pages.browsePage
 import com.metrolist.innertubex.pages.charts
 import com.metrolist.innertubex.pages.home
 import com.metrolist.innertubex.pages.lyrics
@@ -25,6 +34,12 @@ import com.metrolist.innertubex.pages.watchQueue
 import com.noah060315.oneuimusic.data.MusicMapper.toFeedSection
 import com.noah060315.oneuimusic.data.MusicMapper.toMediaCardItem
 import com.noah060315.oneuimusic.data.MusicMapper.toTrack
+import com.noah060315.oneuimusic.data.model.AccountLibraryData
+import com.noah060315.oneuimusic.data.model.AccountOption
+import com.noah060315.oneuimusic.data.model.AccountProfile
+import com.noah060315.oneuimusic.data.model.AccountSession
+import com.noah060315.oneuimusic.data.model.AccountState
+import com.noah060315.oneuimusic.data.model.AuthValidation
 import com.noah060315.oneuimusic.data.model.DetailPageData
 import com.noah060315.oneuimusic.data.model.DiscoverFeedData
 import com.noah060315.oneuimusic.data.model.HomeFeedData
@@ -37,17 +52,29 @@ import com.noah060315.oneuimusic.data.model.TimedLyricLine
 import com.noah060315.oneuimusic.data.model.Track
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.isSuccess
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 
 /**
  * Wraps `InnerTube` + `YouTubeStreams` (with `WebViewTokenProvider`) for all YouTube Music
- * browse, search, lyrics, queue, and audio stream extraction calls.
+ * browse, search, lyrics, queue, authenticated library, account mutations, and audio stream calls.
  * Never logs cookies, auth values, PO tokens, signed URLs, or media titles.
  */
 class InnerTubeMusicRepository(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val json = Json { ignoreUnknownKeys = true }
+    private val sessionStore = AccountSessionStore(appContext)
 
     private val logger = InnerTubeLogger { event ->
         // Suppress verbose payload logs; keep only non-sensitive warnings/errors.
@@ -65,7 +92,7 @@ class InnerTubeMusicRepository(context: Context) {
     val innerTube: InnerTube = InnerTube(httpClient = httpClient)
 
     private val tokenProvider = WebViewTokenProvider(
-        context = context.applicationContext,
+        context = appContext,
         logger = logger,
     )
 
@@ -75,11 +102,511 @@ class InnerTubeMusicRepository(context: Context) {
         logger = logger,
     )
 
+    private var activeSession: AccountSession? = null
     private var cachedHomeChips: List<MoodChip>? = null
+
+    private val _accountState = MutableStateFlow(AccountState())
+    val accountState: StateFlow<AccountState> = _accountState.asStateFlow()
+
+    init {
+        val restored = sessionStore.load()
+        if (restored != null) {
+            activeSession = restored
+            applySessionToInnerTube(restored)
+            _accountState.value = AccountState(
+                isSignedIn = true,
+                profile = AccountProfile(
+                    name = restored.accountName ?: "YouTube Music",
+                    email = restored.email,
+                    channelHandle = restored.channelHandle,
+                    avatarUrl = restored.avatarUrl,
+                    authUser = restored.authUser,
+                    pageId = restored.pageId,
+                ),
+            )
+        }
+    }
+
+    private fun applySessionToInnerTube(session: AccountSession) {
+        innerTube.replaceSession(
+            session.cookie,
+            session.visitorData,
+            session.dataSyncId,
+            session.authUser.ifBlank { "0" },
+            true,
+            session.pageId,
+        )
+    }
+
+    private fun clearInnerTubeSession() {
+        innerTube.replaceSession(null, null, null, "0", false, null)
+    }
 
     suspend fun prewarm() {
         withContext(Dispatchers.IO) {
             runCatching { streams.prewarm(ContentHints(wantVideo = false)) }
+        }
+    }
+
+    suspend fun signInWithCookies(
+        cookie: String,
+        visitorData: String? = null,
+        dataSyncId: String? = null,
+        authUser: String = "0",
+    ): Result<AccountProfile> = withContext(Dispatchers.IO) {
+        _accountState.update { it.copy(isAuthenticating = true, errorMessage = null) }
+        runCatching {
+            require(AuthValidation.hasAuthCookie(cookie)) {
+                "Sign-in did not provide valid YouTube authentication cookies."
+            }
+            val safeAuthUser = authUser.trim().takeIf { it.isNotEmpty() && it.all(Char::isDigit) } ?: "0"
+            val tentative = AccountSession(
+                cookie = cookie,
+                visitorData = visitorData,
+                dataSyncId = dataSyncId,
+                authUser = safeAuthUser,
+            )
+            applySessionToInnerTube(tentative)
+
+            val resolvedVisitorData = visitorData?.takeIf { it.isNotBlank() }
+                ?: runCatching { innerTube.fetchFreshVisitorData() }.getOrNull()
+
+            val menuResponse = innerTube.accountMenu(YouTubeClient.WEB_REMIX)
+            if (!menuResponse.status.isSuccess()) {
+                error("Could not verify YouTube account (${menuResponse.status.value}).")
+            }
+            val menuBody = json.decodeFromString<AccountMenuResponse>(menuResponse.bodyAsText())
+            val accountInfo = menuBody.actions
+                ?.firstOrNull()
+                ?.openPopupAction
+                ?.popup
+                ?.multiPageMenuRenderer
+                ?.header
+                ?.activeAccountHeaderRenderer
+                ?.toAccountInfo()
+                ?: error("Signed-in account details were not returned. Please try again.")
+
+            val accounts = fetchAvailableAccounts()
+            val selectedAccount = accounts.firstOrNull { it.isSelected }
+            val resolvedDataSyncId = dataSyncId?.takeIf { it.isNotBlank() }
+                ?: selectedAccount?.dataSyncId
+            val resolvedPageId = selectedAccount?.pageId
+
+            val finalSession = AccountSession(
+                cookie = cookie,
+                visitorData = resolvedVisitorData,
+                dataSyncId = resolvedDataSyncId,
+                authUser = safeAuthUser,
+                pageId = resolvedPageId,
+                accountName = accountInfo.name,
+                email = accountInfo.email,
+                channelHandle = accountInfo.channelHandle,
+                avatarUrl = MusicMapper.upgradeThumbnail(accountInfo.thumbnailUrl),
+            )
+            applySessionToInnerTube(finalSession)
+            activeSession = finalSession
+            sessionStore.save(finalSession)
+
+            val profile = AccountProfile(
+                name = accountInfo.name,
+                email = accountInfo.email,
+                channelHandle = accountInfo.channelHandle,
+                avatarUrl = MusicMapper.upgradeThumbnail(accountInfo.thumbnailUrl),
+                authUser = safeAuthUser,
+                pageId = resolvedPageId,
+            )
+            cachedHomeChips = null
+            _accountState.value = AccountState(
+                isSignedIn = true,
+                isAuthenticating = false,
+                profile = profile,
+                availableAccounts = accounts,
+            )
+            profile
+        }.onFailure { err ->
+            clearInnerTubeSession()
+            activeSession = null
+            _accountState.value = AccountState(
+                isSignedIn = false,
+                isAuthenticating = false,
+                errorMessage = err.message ?: "Sign-in failed",
+            )
+        }
+    }
+
+    suspend fun refreshAccountIfSignedIn() = withContext(Dispatchers.IO) {
+        val current = activeSession ?: return@withContext
+        if (!current.hasValidAuthCookie) {
+            signOut()
+            return@withContext
+        }
+        runCatching {
+            val menuResponse = innerTube.accountMenu(YouTubeClient.WEB_REMIX)
+            if (menuResponse.status.isSuccess()) {
+                val menuBody = json.decodeFromString<AccountMenuResponse>(menuResponse.bodyAsText())
+                val accountInfo = menuBody.actions
+                    ?.firstOrNull()
+                    ?.openPopupAction
+                    ?.popup
+                    ?.multiPageMenuRenderer
+                    ?.header
+                    ?.activeAccountHeaderRenderer
+                    ?.toAccountInfo()
+                if (accountInfo != null) {
+                    val accounts = fetchAvailableAccounts()
+                    val updated = current.copy(
+                        accountName = accountInfo.name,
+                        email = accountInfo.email,
+                        channelHandle = accountInfo.channelHandle,
+                        avatarUrl = MusicMapper.upgradeThumbnail(accountInfo.thumbnailUrl),
+                    )
+                    activeSession = updated
+                    sessionStore.save(updated)
+                    _accountState.update { state ->
+                        state.copy(
+                            isSignedIn = true,
+                            profile = AccountProfile(
+                                name = accountInfo.name,
+                                email = accountInfo.email,
+                                channelHandle = accountInfo.channelHandle,
+                                avatarUrl = MusicMapper.upgradeThumbnail(accountInfo.thumbnailUrl),
+                                authUser = updated.authUser,
+                                pageId = updated.pageId,
+                            ),
+                            availableAccounts = accounts.ifEmpty { state.availableAccounts },
+                        )
+                    }
+                }
+            }
+        }
+        loadAccountLibrary()
+    }
+
+    suspend fun switchAccount(option: AccountOption): Result<AccountProfile> = withContext(Dispatchers.IO) {
+        val current = activeSession ?: return@withContext Result.failure(IllegalStateException("Not signed in"))
+        _accountState.update { it.copy(isAuthenticating = true, errorMessage = null) }
+        runCatching {
+            val updated = current.copy(
+                dataSyncId = option.dataSyncId ?: current.dataSyncId,
+                pageId = option.pageId,
+                accountName = option.name,
+                channelHandle = option.channelHandle,
+                avatarUrl = MusicMapper.upgradeThumbnail(option.avatarUrl) ?: current.avatarUrl,
+            )
+            applySessionToInnerTube(updated)
+
+            val menuResponse = innerTube.accountMenu(YouTubeClient.WEB_REMIX)
+            val info = if (menuResponse.status.isSuccess()) {
+                runCatching {
+                    json.decodeFromString<AccountMenuResponse>(menuResponse.bodyAsText())
+                        .actions?.firstOrNull()?.openPopupAction?.popup?.multiPageMenuRenderer
+                        ?.header?.activeAccountHeaderRenderer?.toAccountInfo()
+                }.getOrNull()
+            } else {
+                null
+            }
+
+            val saved = updated.copy(
+                accountName = info?.name ?: updated.accountName,
+                email = info?.email ?: updated.email,
+                channelHandle = info?.channelHandle ?: updated.channelHandle,
+                avatarUrl = MusicMapper.upgradeThumbnail(info?.thumbnailUrl) ?: updated.avatarUrl,
+            )
+            activeSession = saved
+            sessionStore.save(saved)
+            cachedHomeChips = null
+
+            val refreshedAccounts = _accountState.value.availableAccounts.map { acct ->
+                acct.copy(isSelected = acct.id == option.id)
+            }
+            val profile = AccountProfile(
+                name = saved.accountName ?: option.name,
+                email = saved.email,
+                channelHandle = saved.channelHandle,
+                avatarUrl = saved.avatarUrl,
+                authUser = saved.authUser,
+                pageId = saved.pageId,
+            )
+            _accountState.update {
+                it.copy(
+                    isSignedIn = true,
+                    isAuthenticating = false,
+                    profile = profile,
+                    availableAccounts = refreshedAccounts,
+                )
+            }
+            profile
+        }.onFailure { err ->
+            applySessionToInnerTube(current)
+            _accountState.update {
+                it.copy(isAuthenticating = false, errorMessage = err.message ?: "Could not switch account")
+            }
+        }
+    }
+
+    suspend fun signOut() {
+        withContext(Dispatchers.IO) {
+            clearInnerTubeSession()
+            activeSession = null
+            cachedHomeChips = null
+            sessionStore.clear()
+        }
+        withContext(Dispatchers.Main.immediate) {
+            runCatching {
+                CookieManager.getInstance().removeAllCookies(null)
+                CookieManager.getInstance().flush()
+            }
+        }
+        _accountState.value = AccountState()
+    }
+
+    private suspend fun fetchAvailableAccounts(): List<AccountOption> = runCatching {
+        val response = innerTube.accountsList(YouTubeClient.WEB_REMIX)
+        if (!response.status.isSuccess()) return@runCatching emptyList()
+        val parsed = json.decodeFromString<AccountsListResponse>(response.bodyAsText())
+        parsed.extractAccounts().mapIndexed { index, account ->
+            val uniqueId = account.pageId?.takeIf { it.isNotBlank() }
+                ?: account.dataSyncId?.takeIf { it.isNotBlank() }
+                ?: "${account.name}_$index"
+            AccountOption(
+                id = uniqueId,
+                name = account.displayName.ifBlank { account.name },
+                byline = account.byline,
+                channelHandle = account.channelHandle,
+                avatarUrl = MusicMapper.upgradeThumbnail(account.thumbnailUrl),
+                isSelected = account.isSelected,
+                pageId = account.pageId,
+                dataSyncId = account.dataSyncId,
+            )
+        }
+    }.getOrDefault(emptyList())
+
+    suspend fun loadAccountLibrary(): Result<AccountLibraryData> = withContext(Dispatchers.IO) {
+        if (activeSession?.hasValidAuthCookie != true) {
+            return@withContext Result.failure(IllegalStateException("Not signed in"))
+        }
+        _accountState.update { it.copy(library = it.library.copy(isLoading = true, errorMessage = null)) }
+        runCatching {
+            coroutineScope {
+                val likedDeferred = async {
+                    runCatching {
+                        val page = innerTube.playlistPage("LM", setLogin = true)
+                        page?.items?.items
+                            ?.filterIsInstance<SongItem>()
+                            ?.map { it.toTrack() }
+                            ?.distinctBy { it.id }
+                            .orEmpty()
+                    }.getOrNull()
+                }
+                val playlistsDeferred = async {
+                    runCatching {
+                        val page = innerTube.browsePage("FEmusic_liked_playlists", setLogin = true)
+                        page.sections.flatMap { it.items }
+                            .filterIsInstance<PlaylistItem>()
+                            .mapNotNull { it.toMediaCardItem() }
+                            .distinctBy { it.id }
+                    }.getOrNull()
+                }
+                val albumsDeferred = async {
+                    runCatching {
+                        val page = innerTube.browsePage("FEmusic_liked_albums", setLogin = true)
+                        page.sections.flatMap { it.items }
+                            .filterIsInstance<AlbumItem>()
+                            .mapNotNull { it.toMediaCardItem() }
+                            .distinctBy { it.id }
+                    }.getOrNull()
+                }
+                val artistsDeferred = async {
+                    runCatching {
+                        val page = innerTube.browsePage("FEmusic_library_corpus_track_artists", setLogin = true)
+                        page.sections.flatMap { it.items }
+                            .filterIsInstance<ArtistItem>()
+                            .mapNotNull { it.toMediaCardItem() }
+                            .distinctBy { it.id }
+                    }.getOrNull()
+                }
+                val historyDeferred = async {
+                    runCatching {
+                        val page = innerTube.browsePage("FEmusic_history", setLogin = true)
+                        page.sections.flatMap { it.items }
+                            .filterIsInstance<SongItem>()
+                            .map { it.toTrack() }
+                            .distinctBy { it.id }
+                    }.getOrNull()
+                }
+
+                val prev = _accountState.value.library
+                val liked = likedDeferred.await()
+                val playlists = playlistsDeferred.await()
+                val albums = albumsDeferred.await()
+                val artists = artistsDeferred.await()
+                val history = historyDeferred.await()
+
+                val allFailed = liked == null && playlists == null && albums == null && artists == null && history == null
+                val data = AccountLibraryData(
+                    likedSongs = liked ?: prev.likedSongs,
+                    playlists = playlists ?: prev.playlists,
+                    albums = albums ?: prev.albums,
+                    artists = artists ?: prev.artists,
+                    history = history ?: prev.history,
+                    isLoading = false,
+                    errorMessage = if (allFailed) "Could not refresh library. Check connection." else null,
+                )
+                _accountState.update { it.copy(library = data) }
+                data
+            }
+        }.onFailure { err ->
+            _accountState.update {
+                it.copy(
+                    library = it.library.copy(
+                        isLoading = false,
+                        errorMessage = err.message ?: "Failed to load library",
+                    ),
+                )
+            }
+        }
+    }
+
+    suspend fun likeTrack(track: Track): Result<Unit> = withContext(Dispatchers.IO) {
+        ensureSignedIn() ?: return@withContext Result.failure(IllegalStateException("Sign in to like songs"))
+        runCatching {
+            val response = innerTube.likeVideo(YouTubeClient.WEB_REMIX, track.id)
+            ensureSuccess(response, "Could not like song")
+            _accountState.update { state ->
+                val updated = (listOf(track) + state.library.likedSongs.filterNot { it.id == track.id })
+                state.copy(library = state.library.copy(likedSongs = updated))
+            }
+        }
+    }
+
+    suspend fun unlikeTrack(track: Track): Result<Unit> = withContext(Dispatchers.IO) {
+        ensureSignedIn() ?: return@withContext Result.failure(IllegalStateException("Sign in to update likes"))
+        runCatching {
+            val response = innerTube.unlikeVideo(YouTubeClient.WEB_REMIX, track.id)
+            ensureSuccess(response, "Could not remove like")
+            _accountState.update { state ->
+                val updated = state.library.likedSongs.filterNot { it.id == track.id }
+                state.copy(library = state.library.copy(likedSongs = updated))
+            }
+        }
+    }
+
+    suspend fun likePlaylist(playlistId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        ensureSignedIn() ?: return@withContext Result.failure(IllegalStateException("Sign in to save playlists"))
+        runCatching {
+            val cleanId = playlistId.removePrefix("VL")
+            val response = innerTube.likePlaylist(YouTubeClient.WEB_REMIX, cleanId)
+            ensureSuccess(response, "Could not save playlist")
+            loadAccountLibrary()
+            Unit
+        }
+    }
+
+    suspend fun unlikePlaylist(playlistId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        ensureSignedIn() ?: return@withContext Result.failure(IllegalStateException("Sign in to update playlists"))
+        runCatching {
+            val cleanId = playlistId.removePrefix("VL")
+            val response = innerTube.unlikePlaylist(YouTubeClient.WEB_REMIX, cleanId)
+            ensureSuccess(response, "Could not remove saved playlist")
+            _accountState.update { state ->
+                val updated = state.library.playlists.filterNot {
+                    it.playlistId?.removePrefix("VL") == cleanId || it.browseId?.removePrefix("VL") == cleanId
+                }
+                state.copy(library = state.library.copy(playlists = updated))
+            }
+        }
+    }
+
+    suspend fun createPlaylist(title: String): Result<String> = withContext(Dispatchers.IO) {
+        ensureSignedIn() ?: return@withContext Result.failure(IllegalStateException("Sign in to create playlists"))
+        val cleanTitle = AuthValidation.sanitizePlaylistTitle(title)
+            ?: return@withContext Result.failure(IllegalArgumentException("Playlist name cannot be empty"))
+        runCatching {
+            val response = innerTube.createPlaylist(YouTubeClient.WEB_REMIX, cleanTitle)
+            ensureSuccess(response, "Could not create playlist")
+            val created = json.decodeFromString<CreatePlaylistResponse>(response.bodyAsText())
+            loadAccountLibrary()
+            created.playlistId
+        }
+    }
+
+    suspend fun renamePlaylist(playlistId: String, newTitle: String): Result<Unit> = withContext(Dispatchers.IO) {
+        ensureSignedIn() ?: return@withContext Result.failure(IllegalStateException("Sign in to rename playlists"))
+        val cleanTitle = AuthValidation.sanitizePlaylistTitle(newTitle)
+            ?: return@withContext Result.failure(IllegalArgumentException("Playlist name cannot be empty"))
+        runCatching {
+            val cleanId = playlistId.removePrefix("VL")
+            val response = innerTube.renamePlaylist(YouTubeClient.WEB_REMIX, cleanId, cleanTitle)
+            ensureSuccess(response, "Could not rename playlist")
+            loadAccountLibrary()
+            Unit
+        }
+    }
+
+    suspend fun deletePlaylist(playlistId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        ensureSignedIn() ?: return@withContext Result.failure(IllegalStateException("Sign in to delete playlists"))
+        runCatching {
+            val cleanId = playlistId.removePrefix("VL")
+            val response = innerTube.deletePlaylist(YouTubeClient.WEB_REMIX, cleanId)
+            ensureSuccess(response, "Could not delete playlist")
+            _accountState.update { state ->
+                val updated = state.library.playlists.filterNot {
+                    it.playlistId?.removePrefix("VL") == cleanId || it.browseId?.removePrefix("VL") == cleanId
+                }
+                state.copy(library = state.library.copy(playlists = updated))
+            }
+        }
+    }
+
+    suspend fun addTrackToPlaylist(playlistId: String, videoId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        ensureSignedIn() ?: return@withContext Result.failure(IllegalStateException("Sign in to edit playlists"))
+        runCatching {
+            val cleanId = playlistId.removePrefix("VL")
+            val response = innerTube.addToPlaylist(YouTubeClient.WEB_REMIX, cleanId, videoId)
+            ensureSuccess(response, "Could not add song to playlist")
+        }
+    }
+
+    suspend fun removeTrackFromPlaylist(
+        playlistId: String,
+        videoId: String,
+        setVideoId: String,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        ensureSignedIn() ?: return@withContext Result.failure(IllegalStateException("Sign in to edit playlists"))
+        runCatching {
+            val cleanId = playlistId.removePrefix("VL")
+            val response = innerTube.removePlaylistSong(YouTubeClient.WEB_REMIX, cleanId, videoId, setVideoId)
+            ensureSuccess(response, "Could not remove song from playlist")
+        }
+    }
+
+    suspend fun subscribeArtist(channelId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        ensureSignedIn() ?: return@withContext Result.failure(IllegalStateException("Sign in to subscribe"))
+        runCatching {
+            val response = innerTube.subscribeChannel(YouTubeClient.WEB_REMIX, channelId, null)
+            ensureSuccess(response, "Could not subscribe to artist")
+            loadAccountLibrary()
+            Unit
+        }
+    }
+
+    suspend fun unsubscribeArtist(channelId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        ensureSignedIn() ?: return@withContext Result.failure(IllegalStateException("Sign in to update subscriptions"))
+        runCatching {
+            val response = innerTube.unsubscribeChannel(YouTubeClient.WEB_REMIX, channelId, null)
+            ensureSuccess(response, "Could not unsubscribe from artist")
+            _accountState.update { state ->
+                val updated = state.library.artists.filterNot { it.browseId == channelId }
+                state.copy(library = state.library.copy(artists = updated))
+            }
+        }
+    }
+
+    private fun ensureSignedIn(): AccountSession? = activeSession?.takeIf { it.hasValidAuthCookie }
+
+    private fun ensureSuccess(response: HttpResponse, fallbackMessage: String) {
+        if (!response.status.isSuccess()) {
+            error("$fallbackMessage (${response.status.value})")
         }
     }
 
@@ -177,13 +704,17 @@ class InnerTubeMusicRepository(context: Context) {
     suspend fun loadPlaylist(playlistId: String): Result<DetailPageData> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanId = playlistId.removePrefix("VL")
-            val page = innerTube.playlistPage(cleanId)
+            val isSignedIn = activeSession?.hasValidAuthCookie == true
+            val page = innerTube.playlistPage(cleanId, setLogin = isSignedIn)
                 ?: error("Playlist not found")
             val tracks = page.items.items.filterIsInstance<SongItem>().map { it.toTrack() }
             val sub = page.countText
                 ?: page.playlist.subtitle
                 ?: page.playlist.author?.name
                 ?: "${tracks.size} tracks"
+            val canEdit = isSignedIn &&
+                cleanId != "LM" &&
+                tracks.any { !it.playlistSetVideoId.isNullOrBlank() }
             DetailPageData(
                 id = cleanId,
                 title = page.playlist.title,
@@ -192,6 +723,7 @@ class InnerTubeMusicRepository(context: Context) {
                 thumbnailUrl = MusicMapper.upgradeThumbnail(page.playlist.thumbnail),
                 tracks = tracks,
                 kind = MediaKind.PLAYLIST,
+                isUserEditablePlaylist = canEdit,
             )
         }
     }

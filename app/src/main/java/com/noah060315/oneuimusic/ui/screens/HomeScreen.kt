@@ -22,7 +22,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
@@ -142,7 +142,7 @@ fun HomeScreen(
                 contentPadding = PaddingValues(horizontal = OneUiSpacing.ScreenHorizontal),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(feed.chips, key = { it.id }) { chip ->
+                itemsIndexed(feed.chips, key = { idx, chip -> "${idx}_${chip.id}" }) { _, chip ->
                     val isSelected = chip.id == selectedChipId
                     val bgColor by animateColorAsState(
                         targetValue = if (isSelected) colors.surfacePill else Color.Transparent,
@@ -216,7 +216,7 @@ fun HomeScreen(
                     contentPadding = PaddingValues(horizontal = OneUiSpacing.ScreenHorizontal),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(itemsList, key = { it.id }) { card ->
+                    itemsIndexed(itemsList, key = { idx, card -> "${idx}_${card.id}" }) { _, card ->
                         val isCardPlaying = isPlaying && card.videoId != null && card.videoId == currentPlayingTrackId
                         ListenAgainCard(
                             item = card,
@@ -239,7 +239,7 @@ fun HomeScreen(
             Spacer(modifier = Modifier.height(4.dp))
         }
 
-        items(feed.mixedForYou, key = { "mixed_${it.id}" }) { mix ->
+        itemsIndexed(feed.mixedForYou, key = { idx, mix -> "mixed_${idx}_${mix.id}" }) { _, mix ->
             val isMixPlaying = isPlaying && mix.videoId != null && mix.videoId == currentPlayingTrackId
             MixedForYouRow(
                 item = mix,
@@ -401,7 +401,7 @@ private fun ExtraHomeShelf(
             contentPadding = PaddingValues(horizontal = OneUiSpacing.ScreenHorizontal),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            items(section.items, key = { "${section.title}_${it.id}" }) { card ->
+            itemsIndexed(section.items, key = { idx, card -> "${section.title}_${idx}_${card.id}" }) { _, card ->
                 val isCardPlaying = isPlaying && card.videoId != null && card.videoId == currentPlayingTrackId
                 ListenAgainCard(
                     item = card,

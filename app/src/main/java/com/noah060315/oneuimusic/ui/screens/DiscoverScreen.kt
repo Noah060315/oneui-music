@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Search
@@ -226,7 +226,7 @@ fun DiscoverScreen(
                         contentPadding = PaddingValues(horizontal = OneUiSpacing.ScreenHorizontal),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        items(section.items, key = { "${section.title}_${it.id}" }) { card ->
+                        itemsIndexed(section.items, key = { cardIdx, card -> "${section.title}_${cardIdx}_${card.id}" }) { _, card ->
                             Column(
                                 modifier = Modifier
                                     .width(136.dp)
