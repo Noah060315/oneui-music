@@ -1,0 +1,486 @@
+package com.noah060315.oneuimusic.player
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
+import com.metrolist.innertubex.extraction.PlayableStream
+import com.noah060315.oneuimusic.data.InnerTubeMusicRepository
+import com.noah060315.oneuimusic.data.SampleCatalog
+import com.noah060315.oneuimusic.data.UserPreferencesRepository
+import com.noah060315.oneuimusic.data.model.LyricsState
+import com.noah060315.oneuimusic.data.model.MediaCardItem
+import com.noah060315.oneuimusic.data.model.MediaKind
+import com.noah060315.oneuimusic.data.model.PreferredAudioQuality
+import com.noah060315.oneuimusic.data.model.RepeatMode
+import com.noah060315.oneuimusic.data.model.Track
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
+
+data class PlayerUiState(
+    val currentTrack: Track = SampleCatalog.defaultMiniPlayerTrack,
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val isPreviewTrack: Boolean = true,
+    val positionMs: Long = 128_000L,
+    val durationMs: Long = 214_000L,
+    val queue: List<Track> = emptyList(),
+    val currentIndex: Int = 0,
+    val shuffleEnabled: Boolean = false,
+    val repeatMode: RepeatMode = RepeatMode.OFF,
+    val audioFormatBadge: String = "Dolby Atmos",
+    val errorMessage: String? = null,
+    val lyrics: LyricsState = LyricsState(),
+) {
+    val progress: Float
+        get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+}
+
+/**
+ * Coordinates stream extraction (`InnerTubeX`), queue navigation (`QueueManager`),
+ * background playback (`PlaybackService` + `MediaController`), lyrics, and smooth progress updates.
+ */
+@OptIn(UnstableApi::class)
+class MusicPlayerController(
+    private val context: Context,
+    private val repository: InnerTubeMusicRepository,
+    private val preferencesRepository: UserPreferencesRepository,
+    private val scope: CoroutineScope,
+) {
+    private val _state = MutableStateFlow(PlayerUiState())
+    val state: StateFlow<PlayerUiState> = _state.asStateFlow()
+
+    private var activePlayable: PlayableStream? = null
+    private var excludedClientsForCurrent = mutableSetOf<String>()
+    private var retryCountForCurrent = 0
+    private var resolveJob: Job? = null
+    private var positionTickerJob: Job? = null
+    private var lyricsJob: Job? = null
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+
+    init {
+        bindBridgeCallbacks()
+    }
+
+    fun bindBridgeCallbacks() {
+        PlaybackEngineBridge.onIsPlayingChanged = { playing ->
+            _state.update { it.copy(isPlaying = playing, isBuffering = if (playing) false else it.isBuffering) }
+            if (playing) startPositionTicker() else stopPositionTicker()
+        }
+        PlaybackEngineBridge.onBufferingChanged = { buffering ->
+            _state.update { it.copy(isBuffering = buffering) }
+        }
+        PlaybackEngineBridge.onPlaybackEnded = {
+            scope.launch { handleTrackEnded() }
+        }
+        PlaybackEngineBridge.onPlaybackError = { error ->
+            handlePlaybackError(error)
+        }
+    }
+
+    private fun ensureServiceAndPlayer(): ExoPlayer? {
+        PlaybackEngineBridge.exoPlayer?.let { return it }
+        runCatching {
+            val intent = Intent(context, PlaybackService::class.java)
+            context.startService(intent)
+        }
+        if (controllerFuture == null) {
+            val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+            controllerFuture = MediaController.Builder(context, token).buildAsync()
+        }
+        return PlaybackEngineBridge.exoPlayer
+    }
+
+    private suspend fun awaitPlayer(): ExoPlayer? {
+        ensureServiceAndPlayer()?.let { return it }
+        return suspendCancellableCoroutine { cont ->
+            val previous = PlaybackEngineBridge.onPlayerAttached
+            PlaybackEngineBridge.onPlayerAttached = { player ->
+                previous?.invoke(player)
+                if (cont.isActive) cont.resume(player)
+            }
+            scope.launch {
+                repeat(20) {
+                    PlaybackEngineBridge.exoPlayer?.let { ready ->
+                        if (cont.isActive) cont.resume(ready)
+                        return@launch
+                    }
+                    delay(100)
+                }
+                if (cont.isActive) cont.resume(PlaybackEngineBridge.exoPlayer)
+            }
+        }
+    }
+
+    fun playMediaCard(item: MediaCardItem, fallbackQueue: List<MediaCardItem> = emptyList()) {
+        scope.launch {
+            _state.update { it.copy(isBuffering = true, errorMessage = null) }
+            val query = item.fallbackSearchQuery ?: item.title
+            val resolvedTrack = when {
+                !item.videoId.isNullOrBlank() -> Track(
+                    id = item.videoId,
+                    title = item.title,
+                    artist = item.subtitle.substringBefore(" •").ifBlank { "YouTube Music" },
+                    thumbnailUrl = item.thumbnailUrl,
+                    qualityLabel = "Hi-Res",
+                )
+                !item.playlistId.isNullOrBlank() -> {
+                    val page = repository.loadPlaylist(item.playlistId).getOrNull()
+                    if (page != null && page.tracks.isNotEmpty()) {
+                        playTrack(page.tracks.first(), page.tracks)
+                        return@launch
+                    }
+                    repository.resolveSearchPlayableTrack(query)
+                }
+                item.kind == MediaKind.ALBUM && !item.browseId.isNullOrBlank() -> {
+                    val page = repository.loadAlbum(item.browseId).getOrNull()
+                    if (page != null && page.tracks.isNotEmpty()) {
+                        playTrack(page.tracks.first(), page.tracks)
+                        return@launch
+                    }
+                    repository.resolveSearchPlayableTrack(query)
+                }
+                else -> repository.resolveSearchPlayableTrack(query)
+            }
+
+            if (resolvedTrack != null) {
+                val queueTracks = fallbackQueue.mapNotNull { card ->
+                    card.videoId?.let { vid ->
+                        Track(
+                            id = vid,
+                            title = card.title,
+                            artist = card.subtitle.substringBefore(" •").ifBlank { "YouTube Music" },
+                            thumbnailUrl = card.thumbnailUrl,
+                        )
+                    }
+                }.ifEmpty { listOf(resolvedTrack) }
+                playTrack(resolvedTrack, queueTracks)
+            } else {
+                _state.update {
+                    it.copy(
+                        isBuffering = false,
+                        errorMessage = "Could not load track right now. Check connection and try again.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun playTrack(track: Track, queue: List<Track> = emptyList(), startPositionMs: Long = 0L) {
+        resolveJob?.cancel()
+        excludedClientsForCurrent.clear()
+        retryCountForCurrent = 0
+
+        val normalizedQueue = if (queue.isNotEmpty()) {
+            if (queue.any { it.id == track.id }) queue else listOf(track) + queue
+        } else {
+            val currentQueue = _state.value.queue
+            if (currentQueue.any { it.id == track.id }) currentQueue else listOf(track)
+        }
+        val targetIndex = normalizedQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+
+        _state.update {
+            it.copy(
+                currentTrack = track,
+                isPreviewTrack = false,
+                isBuffering = true,
+                isPlaying = false,
+                positionMs = startPositionMs,
+                durationMs = (track.durationSeconds ?: 0).toLong() * 1000L,
+                queue = normalizedQueue,
+                currentIndex = targetIndex,
+                audioFormatBadge = track.qualityLabel,
+                errorMessage = null,
+                lyrics = LyricsState(isLoading = true),
+            )
+        }
+
+        scope.launch { preferencesRepository.recordRecent(track) }
+        loadLyricsForVideo(track.id)
+
+        resolveJob = scope.launch {
+            val prefs = preferencesRepository.preferences.first()
+            resolveAndStart(track, prefs.audioQuality, startPositionMs)
+
+            if (normalizedQueue.size <= 1) {
+                val related = repository.loadWatchQueue(track.id)
+                if (related.isNotEmpty()) {
+                    _state.update { current ->
+                        if (current.currentTrack.id == track.id) {
+                            val merged = (listOf(track) + related.filterNot { it.id == track.id }).distinctBy { it.id }
+                            current.copy(queue = merged, currentIndex = 0)
+                        } else {
+                            current
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun resolveAndStart(
+        track: Track,
+        quality: PreferredAudioQuality,
+        startPositionMs: Long,
+    ) {
+        try {
+            val playable = repository.resolveStream(
+                videoId = track.id,
+                quality = quality,
+                excludedClients = excludedClientsForCurrent,
+            )
+            activePlayable = playable
+
+            val formatLabel = buildFormatBadge(playable)
+            val player = awaitPlayer()
+            if (player == null) {
+                _state.update {
+                    it.copy(isBuffering = false, errorMessage = "Audio engine unavailable")
+                }
+                return
+            }
+
+            withContext(Dispatchers.Main.immediate) {
+                PlaybackEngineBridge.playStream(player, track, playable, startPositionMs)
+            }
+
+            _state.update {
+                it.copy(
+                    audioFormatBadge = formatLabel,
+                    currentTrack = it.currentTrack.copy(qualityLabel = formatLabel),
+                    errorMessage = null,
+                )
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _state.update {
+                it.copy(
+                    isBuffering = false,
+                    isPlaying = false,
+                    errorMessage = "Unable to stream track (${e.message?.take(60) ?: "network error"})",
+                )
+            }
+        }
+    }
+
+    private fun buildFormatBadge(playable: PlayableStream): String {
+        val stream = playable.stream
+        val codec = stream.codecs?.lowercase().orEmpty()
+        val bitrateKbps = stream.bitrate?.div(1000)
+        return when {
+            codec.contains("ec-3") || codec.contains("ac-3") -> "Dolby Atmos"
+            codec.contains("opus") && bitrateKbps != null && bitrateKbps >= 140 -> "Opus ${bitrateKbps}k"
+            codec.contains("opus") -> "Opus"
+            codec.contains("mp4a") && bitrateKbps != null -> "AAC ${bitrateKbps}k"
+            bitrateKbps != null && bitrateKbps >= 192 -> "Hi-Res"
+            playable is PlayableStream.Sabr -> "SABR Audio"
+            playable is PlayableStream.Hls -> "HLS Live"
+            else -> "Lossless"
+        }
+    }
+
+    private fun handlePlaybackError(error: PlaybackException) {
+        val current = _state.value
+        val playable = activePlayable
+        if (!current.isPreviewTrack && playable != null && retryCountForCurrent < 2) {
+            retryCountForCurrent++
+            excludedClientsForCurrent += playable.stream.profileId
+            resolveJob?.cancel()
+            resolveJob = scope.launch {
+                val prefs = preferencesRepository.preferences.first()
+                resolveAndStart(current.currentTrack, prefs.audioQuality, current.positionMs)
+            }
+        } else {
+            _state.update {
+                it.copy(
+                    isBuffering = false,
+                    isPlaying = false,
+                    errorMessage = "Playback failed: ${error.errorCodeName}",
+                )
+            }
+        }
+    }
+
+    fun togglePlayPause() {
+        val current = _state.value
+        if (current.isPreviewTrack) {
+            // Turning the initial screenshot track into a real playable stream via InnerTubeX search
+            playMediaCard(
+                MediaCardItem(
+                    id = current.currentTrack.id,
+                    title = "Value",
+                    subtitle = current.currentTrack.artist,
+                    thumbnailUrl = current.currentTrack.thumbnailUrl,
+                    kind = MediaKind.SONG,
+                    videoId = null,
+                    browseId = null,
+                    playlistId = null,
+                    fallbackSearchQuery = "Thimlife Value Alessa",
+                ),
+            )
+            return
+        }
+
+        val player = ensureServiceAndPlayer() ?: return
+        if (player.isPlaying) {
+            player.pause()
+        } else {
+            player.play()
+        }
+    }
+
+    fun skipNext() {
+        val current = _state.value
+        if (current.isPreviewTrack || current.queue.isEmpty()) {
+            playMediaCard(SampleCatalog.defaultListenAgain.first())
+            return
+        }
+        val nextIdx = QueueManager.nextIndex(
+            currentIndex = current.currentIndex,
+            size = current.queue.size,
+            shuffle = current.shuffleEnabled,
+            repeatMode = current.repeatMode,
+            manualSkip = true,
+        ) ?: return
+        playTrack(current.queue[nextIdx], current.queue)
+    }
+
+    fun skipPrevious() {
+        val current = _state.value
+        if (current.isPreviewTrack || current.queue.isEmpty()) return
+        val prevIdx = QueueManager.previousIndex(
+            currentIndex = current.currentIndex,
+            size = current.queue.size,
+            positionMs = current.positionMs,
+            repeatMode = current.repeatMode,
+        ) ?: return
+        if (prevIdx == current.currentIndex && current.positionMs > 3_000L) {
+            seekTo(0L)
+        } else {
+            playTrack(current.queue[prevIdx], current.queue)
+        }
+    }
+
+    fun seekTo(positionMs: Long) {
+        val current = _state.value
+        val clamped = positionMs.coerceIn(0L, current.durationMs.coerceAtLeast(1L))
+        _state.update { it.copy(positionMs = clamped) }
+        if (current.isPreviewTrack) return
+
+        val playable = activePlayable
+        val player = PlaybackEngineBridge.exoPlayer ?: return
+        if (playable is PlayableStream.Sabr) {
+            // SABR seeks by restarting the segmented flow from the requested timestamp.
+            PlaybackEngineBridge.playStream(player, current.currentTrack, playable, clamped)
+        } else {
+            player.seekTo(clamped)
+        }
+    }
+
+    fun toggleShuffle() {
+        _state.update { it.copy(shuffleEnabled = !it.shuffleEnabled) }
+    }
+
+    fun cycleRepeatMode() {
+        _state.update { current ->
+            val next = when (current.repeatMode) {
+                RepeatMode.OFF -> RepeatMode.ALL
+                RepeatMode.ALL -> RepeatMode.ONE
+                RepeatMode.ONE -> RepeatMode.OFF
+            }
+            current.copy(repeatMode = next)
+        }
+    }
+
+    fun loadLyricsForCurrent() {
+        val current = _state.value
+        if (!current.isPreviewTrack) {
+            loadLyricsForVideo(current.currentTrack.id)
+        }
+    }
+
+    fun dismissError() {
+        _state.update { it.copy(errorMessage = null) }
+    }
+
+    private fun loadLyricsForVideo(videoId: String) {
+        lyricsJob?.cancel()
+        lyricsJob = scope.launch {
+            _state.update { it.copy(lyrics = LyricsState(isLoading = true)) }
+            val result = repository.loadLyrics(videoId)
+            _state.update { current ->
+                if (current.currentTrack.id == videoId) {
+                    current.copy(lyrics = result)
+                } else {
+                    current
+                }
+            }
+        }
+    }
+
+    private fun handleTrackEnded() {
+        val current = _state.value
+        val nextIdx = QueueManager.nextIndex(
+            currentIndex = current.currentIndex,
+            size = current.queue.size,
+            shuffle = current.shuffleEnabled,
+            repeatMode = current.repeatMode,
+            manualSkip = false,
+        )
+        if (nextIdx != null && current.queue.isNotEmpty()) {
+            playTrack(current.queue[nextIdx], current.queue)
+        } else {
+            _state.update { it.copy(isPlaying = false, positionMs = 0L) }
+        }
+    }
+
+    private fun startPositionTicker() {
+        positionTickerJob?.cancel()
+        positionTickerJob = scope.launch(Dispatchers.Main.immediate) {
+            while (isActive) {
+                val player = PlaybackEngineBridge.exoPlayer
+                if (player != null) {
+                    val pos = player.currentPosition.coerceAtLeast(0L)
+                    val dur = player.duration.takeIf { it > 0L } ?: _state.value.durationMs
+                    _state.update { it.copy(positionMs = pos, durationMs = dur) }
+                }
+                delay(250L)
+            }
+        }
+    }
+
+    private fun stopPositionTicker() {
+        positionTickerJob?.cancel()
+        positionTickerJob = null
+    }
+
+    fun release() {
+        resolveJob?.cancel()
+        positionTickerJob?.cancel()
+        lyricsJob?.cancel()
+        controllerFuture?.let { future ->
+            runCatching { MediaController.releaseFuture(future) }
+        }
+        controllerFuture = null
+    }
+}

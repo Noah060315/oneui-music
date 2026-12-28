@@ -1,0 +1,239 @@
+package com.noah060315.oneuimusic.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.noah060315.oneuimusic.ui.components.MainTab
+import com.noah060315.oneuimusic.ui.components.OneUiFloatingBottomNav
+import com.noah060315.oneuimusic.ui.components.OneUiMiniPlayer
+import com.noah060315.oneuimusic.ui.screens.DetailScreen
+import com.noah060315.oneuimusic.ui.screens.DiscoverScreen
+import com.noah060315.oneuimusic.ui.screens.HomeScreen
+import com.noah060315.oneuimusic.ui.screens.MenuScreen
+import com.noah060315.oneuimusic.ui.screens.NowPlayingSheet
+import com.noah060315.oneuimusic.ui.screens.SearchScreen
+import com.noah060315.oneuimusic.ui.theme.OneUiMotion
+import com.noah060315.oneuimusic.ui.theme.OneUiShapes
+import com.noah060315.oneuimusic.ui.theme.OneUiSpacing
+import com.noah060315.oneuimusic.ui.theme.OneUiTheme
+import com.noah060315.oneuimusic.ui.viewmodel.MainViewModel
+
+@Composable
+fun MainScreen(
+    viewModel: MainViewModel,
+    modifier: Modifier = Modifier,
+) {
+    val colors = OneUiTheme.colors
+    val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
+    val isSearchOpen by viewModel.isSearchOpen.collectAsStateWithLifecycle()
+    val isNowPlayingOpen by viewModel.isNowPlayingOpen.collectAsStateWithLifecycle()
+    val homeState by viewModel.homeState.collectAsStateWithLifecycle()
+    val discoverState by viewModel.discoverState.collectAsStateWithLifecycle()
+    val searchState by viewModel.searchState.collectAsStateWithLifecycle()
+    val detailState by viewModel.detailState.collectAsStateWithLifecycle()
+    val playerState by viewModel.playerState.collectAsStateWithLifecycle()
+    val preferences by viewModel.preferences.collectAsStateWithLifecycle()
+
+    BackHandler(
+        enabled = isNowPlayingOpen || detailState.isVisible || isSearchOpen || selectedTab != MainTab.HOME,
+    ) {
+        when {
+            isNowPlayingOpen -> viewModel.closeNowPlaying()
+            detailState.isVisible -> viewModel.closeDetail()
+            isSearchOpen -> viewModel.closeSearch()
+            selectedTab != MainTab.HOME -> viewModel.selectTab(MainTab.HOME)
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.background),
+    ) {
+        // Active Top-Level Screen or Overlay
+        when {
+            detailState.isVisible -> DetailScreen(
+                detail = detailState.data,
+                isLoading = detailState.isLoading,
+                errorMessage = detailState.errorMessage,
+                currentPlayingTrackId = playerState.currentTrack.id.takeIf { !playerState.isPreviewTrack },
+                onBackClick = viewModel::closeDetail,
+                onPlayAll = { tracks -> if (tracks.isNotEmpty()) viewModel.playTrack(tracks.first(), tracks) },
+                onShufflePlay = viewModel::playShuffled,
+                onTrackClick = viewModel::playTrack,
+            )
+            isSearchOpen -> SearchScreen(
+                query = searchState.query,
+                selectedFilter = searchState.selectedFilter,
+                results = searchState.results,
+                isLoading = searchState.isLoading,
+                errorMessage = searchState.errorMessage,
+                currentPlayingTrackId = playerState.currentTrack.id.takeIf { !playerState.isPreviewTrack },
+                isPlaying = playerState.isPlaying,
+                onQueryChange = viewModel::onSearchQueryChange,
+                onSubmitSearch = viewModel::submitSearch,
+                onSelectFilter = viewModel::selectSearchFilter,
+                onResultClick = viewModel::onCardClick,
+                onPlayResult = viewModel::playCard,
+                onBackClick = viewModel::closeSearch,
+            )
+            else -> AnimatedContent(
+                targetState = selectedTab,
+                transitionSpec = {
+                    fadeIn(tween(220, easing = OneUiMotion.SineInOut80)) togetherWith
+                        fadeOut(tween(160, easing = OneUiMotion.SineInOut80))
+                },
+                label = "mainTabTransition",
+            ) { tab ->
+                when (tab) {
+                    MainTab.HOME -> HomeScreen(
+                        feed = homeState.feed,
+                        selectedChipId = homeState.selectedChipId,
+                        isRefreshing = homeState.isRefreshing,
+                        currentPlayingTrackId = playerState.currentTrack.id.takeIf { !playerState.isPreviewTrack },
+                        isPlaying = playerState.isPlaying,
+                        onSearchClick = { viewModel.openSearch() },
+                        onBannerClick = viewModel::onBannerClick,
+                        onChipClick = { chip -> viewModel.refreshHome(chip) },
+                        onCardClick = viewModel::onCardClick,
+                        onPlayCard = viewModel::playCard,
+                        onSectionMoreClick = viewModel::onSectionMoreClick,
+                    )
+                    MainTab.DISCOVER -> DiscoverScreen(
+                        feed = discoverState.feed,
+                        isLoading = discoverState.isLoading,
+                        currentPlayingTrackId = playerState.currentTrack.id.takeIf { !playerState.isPreviewTrack },
+                        isPlaying = playerState.isPlaying,
+                        onSearchClick = { viewModel.openSearch() },
+                        onMoodClick = { mood -> viewModel.openSearch(mood.fallbackSearchQuery ?: mood.title) },
+                        onCardClick = viewModel::onCardClick,
+                        onPlayCard = viewModel::playCard,
+                    )
+                    MainTab.MENU -> MenuScreen(
+                        preferences = preferences,
+                        onSelectTheme = viewModel::setThemeMode,
+                        onSelectAudioQuality = viewModel::setAudioQuality,
+                        onPrewarmClick = viewModel::prewarmEngine,
+                        onPlayTrack = viewModel::playTrack,
+                    )
+                }
+            }
+        }
+
+        // Bottom subtle scrim behind floating overlays for crisp readability
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(170.dp)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            colors.background.copy(alpha = 0.72f),
+                            colors.background.copy(alpha = 0.94f),
+                        ),
+                    ),
+                ),
+        )
+
+        // Floating Mini-Player + Floating Capsule Bottom Nav
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(bottom = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            playerState.errorMessage?.let { msg ->
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 20.dp, vertical = 6.dp)
+                        .clip(OneUiShapes.Pill)
+                        .background(colors.functionalRed.copy(alpha = 0.92f))
+                        .clickable { viewModel.dismissError() }
+                        .padding(horizontal = 16.dp, vertical = 7.dp),
+                ) {
+                    Text(
+                        text = msg,
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                    )
+                }
+            }
+
+            OneUiMiniPlayer(
+                playerState = playerState,
+                onOpenNowPlaying = viewModel::openNowPlaying,
+                onTogglePlayPause = viewModel::togglePlayPause,
+                onSkipNext = viewModel::skipNext,
+            )
+
+            Spacer(modifier = Modifier.height(OneUiSpacing.MiniPlayerGapAboveNav))
+
+            OneUiFloatingBottomNav(
+                selectedTab = selectedTab,
+                onSelectTab = viewModel::selectTab,
+            )
+        }
+
+        // Full-screen animated Now Playing Sheet
+        AnimatedVisibility(
+            visible = isNowPlayingOpen,
+            enter = slideInVertically(
+                initialOffsetY = { it },
+                animationSpec = tween(durationMillis = 360, easing = OneUiMotion.SineInOut90),
+            ) + fadeIn(tween(220)),
+            exit = slideOutVertically(
+                targetOffsetY = { it },
+                animationSpec = tween(durationMillis = 300, easing = OneUiMotion.SineInOut90),
+            ) + fadeOut(tween(180)),
+        ) {
+            val isLiked = preferences.likedTracks.any { it.id == playerState.currentTrack.id }
+            NowPlayingSheet(
+                playerState = playerState,
+                isLiked = isLiked,
+                onDismiss = viewModel::closeNowPlaying,
+                onTogglePlayPause = viewModel::togglePlayPause,
+                onSkipNext = viewModel::skipNext,
+                onSkipPrevious = viewModel::skipPrevious,
+                onSeekTo = viewModel::seekTo,
+                onToggleShuffle = viewModel::toggleShuffle,
+                onCycleRepeat = viewModel::cycleRepeatMode,
+                onToggleLike = viewModel::toggleLikeCurrent,
+                onSelectQueueTrack = { track -> viewModel.playTrack(track, playerState.queue) },
+            )
+        }
+    }
+}

@@ -1,0 +1,306 @@
+package com.noah060315.oneuimusic.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowBackIosNew
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.noah060315.oneuimusic.data.model.DetailPageData
+import com.noah060315.oneuimusic.data.model.MediaKind
+import com.noah060315.oneuimusic.data.model.Track
+import com.noah060315.oneuimusic.data.model.formatDurationSeconds
+import com.noah060315.oneuimusic.ui.components.ArtworkCard
+import com.noah060315.oneuimusic.ui.components.OneUiGroupedCard
+import com.noah060315.oneuimusic.ui.components.OneUiInsetDivider
+import com.noah060315.oneuimusic.ui.components.oneUiRecoilClickable
+import com.noah060315.oneuimusic.ui.theme.OneUiMotion
+import com.noah060315.oneuimusic.ui.theme.OneUiShapes
+import com.noah060315.oneuimusic.ui.theme.OneUiSpacing
+import com.noah060315.oneuimusic.ui.theme.OneUiTheme
+
+@Composable
+fun DetailScreen(
+    detail: DetailPageData?,
+    isLoading: Boolean,
+    errorMessage: String?,
+    currentPlayingTrackId: String?,
+    onBackClick: () -> Unit,
+    onPlayAll: (List<Track>) -> Unit,
+    onShufflePlay: (List<Track>) -> Unit,
+    onTrackClick: (Track, List<Track>) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = OneUiTheme.colors
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .statusBarsPadding(),
+    ) {
+        // Top Navigation Bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .oneUiRecoilClickable(
+                        scaleDown = OneUiMotion.RecoilButtonScale,
+                        shape = OneUiShapes.Pill,
+                        onClick = onBackClick,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ArrowBackIosNew,
+                    contentDescription = "Back",
+                    tint = colors.onSurfaceHighest,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = detail?.kind?.name?.lowercase()?.replaceFirstChar { it.uppercase() } ?: "",
+                color = colors.onSurfaceLow,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+
+        when {
+            isLoading -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(color = colors.primary)
+                }
+            }
+            errorMessage != null || detail == null -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = errorMessage ?: "Unable to load page",
+                        color = colors.onSurfaceLowest,
+                        fontSize = 15.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+            else -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = OneUiSpacing.ScreenHorizontal,
+                        end = OneUiSpacing.ScreenHorizontal,
+                        bottom = OneUiSpacing.BottomListClearance,
+                    ),
+                ) {
+                    item(key = "hero") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp, bottom = 20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            ArtworkCard(
+                                imageUrl = detail.thumbnailUrl,
+                                title = detail.title,
+                                size = 196.dp,
+                                shape = if (detail.kind == MediaKind.ARTIST) OneUiShapes.Pill else OneUiShapes.SectionCard,
+                                labelSize = 18.sp,
+                            )
+                            Spacer(modifier = Modifier.height(18.dp))
+                            Text(
+                                text = detail.title,
+                                color = colors.onSurfaceHighest,
+                                fontSize = 23.sp,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = detail.subtitle,
+                                color = colors.onSurfaceLowest,
+                                fontSize = 14.sp,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            detail.description?.takeIf { it.isNotBlank() }?.let { desc ->
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = desc,
+                                    color = colors.muted,
+                                    fontSize = 13.sp,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(18.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                // Play All pill in One UI Primary Blue
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .oneUiRecoilClickable(
+                                            scaleDown = OneUiMotion.RecoilButtonScale,
+                                            shape = OneUiShapes.Pill,
+                                            onClick = { onPlayAll(detail.tracks) },
+                                        )
+                                        .background(colors.primary, OneUiShapes.Pill),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PlayArrow,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Play",
+                                        color = Color.White,
+                                        fontSize = 15.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+
+                                // Shuffle pill in One UI SurfacePill
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .oneUiRecoilClickable(
+                                            scaleDown = OneUiMotion.RecoilButtonScale,
+                                            shape = OneUiShapes.Pill,
+                                            onClick = { onShufflePlay(detail.tracks) },
+                                        )
+                                        .background(colors.surfacePill, OneUiShapes.Pill),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Shuffle,
+                                        contentDescription = null,
+                                        tint = colors.onSurfaceHighest,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Shuffle",
+                                        color = colors.onSurfaceHighest,
+                                        fontSize = 15.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (detail.tracks.isNotEmpty()) {
+                        item(key = "tracks_card") {
+                            OneUiGroupedCard {
+                                detail.tracks.forEachIndexed { idx, track ->
+                                    val isCurrent = track.id == currentPlayingTrackId
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .oneUiRecoilClickable(
+                                                scaleDown = OneUiMotion.RecoilListScale,
+                                                shape = RoundedCornerShape(0.dp),
+                                                onClick = { onTrackClick(track, detail.tracks) },
+                                            )
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "${idx + 1}",
+                                            color = if (isCurrent) colors.primaryHigh else colors.muted,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier.width(26.dp),
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = track.title,
+                                                color = if (isCurrent) colors.primaryHigh else colors.onSurfaceHighest,
+                                                fontSize = 15.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = track.artist,
+                                                color = colors.onSurfaceLowest,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Text(
+                                            text = formatDurationSeconds(track.durationSeconds),
+                                            color = colors.muted,
+                                            fontSize = 13.sp,
+                                        )
+                                    }
+                                    if (idx < detail.tracks.lastIndex) {
+                                        OneUiInsetDivider(startInset = 42.dp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
