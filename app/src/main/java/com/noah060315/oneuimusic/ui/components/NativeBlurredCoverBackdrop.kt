@@ -33,6 +33,7 @@ fun NativeBlurredCoverBackdrop(
     blurRadius: Dp = 44.dp,
     scrimAlpha: Float = 0.56f,
     bottomScrimExtra: Float = 0.24f,
+    topScrimExtra: Float = 0f,
     saturationScale: Float = 1.25f,
     crossfadeMs: Int = 420,
 ) {
@@ -100,8 +101,8 @@ fun NativeBlurredCoverBackdrop(
             }
         }
 
-        // Layered contrast scrim: uniform translucent tint in mini-player pill, deeper below in Now Playing
-        val topAlpha = (scrimAlpha * (1f - (bottomScrimExtra / 0.24f).coerceIn(0f, 1f) * 0.35f)).coerceIn(0f, 1f)
+        // Layered contrast scrim: uniform in mini-player pill, darker top & warm glowing lower half in Now Playing
+        val baseTopAlpha = (scrimAlpha * (1f - (bottomScrimExtra / 0.24f).coerceIn(0f, 1f) * 0.35f)) + topScrimExtra
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -109,14 +110,14 @@ fun NativeBlurredCoverBackdrop(
                     Brush.verticalGradient(
                         colors = if (colors.isDark) {
                             listOf(
-                                Color.Black.copy(alpha = topAlpha),
-                                Color.Black.copy(alpha = scrimAlpha.coerceIn(0f, 1f)),
-                                Color(0xFF06060A).copy(alpha = (scrimAlpha + bottomScrimExtra).coerceIn(0f, 1f)),
+                                Color.Black.copy(alpha = baseTopAlpha.coerceIn(0f, 0.92f)),
+                                Color.Black.copy(alpha = scrimAlpha.coerceIn(0f, 0.92f)),
+                                Color(0xFF06060A).copy(alpha = (scrimAlpha + bottomScrimExtra).coerceIn(0f, 0.92f)),
                             )
                         } else {
                             listOf(
-                                Color.White.copy(alpha = (scrimAlpha * 0.9f).coerceIn(0f, 1f)),
-                                Color.White.copy(alpha = (scrimAlpha + bottomScrimExtra * 0.75f).coerceIn(0f, 1f)),
+                                Color.White.copy(alpha = (baseTopAlpha * 0.95f).coerceIn(0f, 0.95f)),
+                                Color.White.copy(alpha = (scrimAlpha + bottomScrimExtra * 0.5f).coerceIn(0f, 0.95f)),
                                 colors.background.copy(alpha = (0.72f + bottomScrimExtra).coerceIn(0f, 0.95f)),
                             )
                         },

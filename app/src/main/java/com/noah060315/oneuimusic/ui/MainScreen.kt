@@ -376,7 +376,8 @@ fun MainScreen(
                 val sheetShape = RoundedCornerShape(sheetCorner)
                 val blurRadius = lerp(30.dp, 56.dp, p)
                 val scrimAlpha = 0.28f + (0.56f - 0.28f) * p
-                val bottomScrimExtra = 0.24f * p
+                val bottomScrimExtra = -0.14f * p
+                val topScrimExtra = 0.24f * p
                 val sheetLeftPx = with(density) { sheetLeft.toPx() }
                 val sheetTopPx = with(density) { sheetTop.toPx() }
 
@@ -423,6 +424,7 @@ fun MainScreen(
                         blurRadius = blurRadius,
                         scrimAlpha = scrimAlpha,
                         bottomScrimExtra = bottomScrimExtra,
+                        topScrimExtra = topScrimExtra,
                         modifier = Modifier.fillMaxSize(),
                     )
 
@@ -559,11 +561,11 @@ fun MainScreen(
                         bottom = fallbackMiniTopPx + fallbackMiniSizePx,
                     )
 
-                    val fallbackArtDp = minOf(maxWidth - 52.dp, NowPlayingMetrics.ArtworkSize)
+                    val fallbackArtDp = minOf(maxWidth - 44.dp, NowPlayingMetrics.ArtworkSize)
                     val fallbackArtSizePx = with(density) { fallbackArtDp.toPx() }
                     val fallbackArtLeftPx = (maxWidthPx - fallbackArtSizePx) / 2f
                     val fallbackArtTopPx = with(density) {
-                        statusTopInset.toPx() + 132.dp.toPx()
+                        statusTopInset.toPx() + 92.dp.toPx()
                     }
                     val fallbackFull = Rect(
                         left = fallbackArtLeftPx,

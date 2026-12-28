@@ -1,7 +1,6 @@
 package com.noah060315.oneuimusic.ui.screens
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -11,7 +10,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -38,12 +39,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
@@ -54,10 +59,14 @@ import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -71,13 +80,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -101,8 +121,8 @@ import com.noah060315.oneuimusic.ui.theme.OneUiTheme
 import kotlin.math.abs
 
 object NowPlayingMetrics {
-    val ArtworkSize = 296.dp
-    val ArtworkCorner = 22.dp
+    val ArtworkSize = 312.dp
+    val ArtworkCorner = 28.dp
     val ArtworkShape = RoundedCornerShape(ArtworkCorner)
     const val PausedArtworkScale = 0.78f
 }
@@ -113,6 +133,16 @@ private enum class NowPlayingTab(val label: String) {
     QUEUE("Up Next"),
 }
 
+/**
+ * Samsung Music-inspired Now Playing sheet:
+ * - Minimal top bar: collapse chevron left + Lyrics, Audio Info, and Overflow Menu right
+ * - Large rounded squircle artwork with "Synced lyrics" badge tucked inside bottom-left corner
+ * - Play/pause spring bounce & tap-cover inline synced lyrics crossfade over dimmed artwork
+ * - Centered marquee title with soft fading left/right edges + crisp centered artist subtitle
+ * - Spacious 3-icon action bar (Queue | Like | Add to playlist / Lyrics)
+ * - Clean thin white seekbar with crisp circular white thumb & timestamps tucked underneath
+ * - 5 floating minimalist transport icons (Shuffle | Prev | Play-Pause | Next | Repeat)
+ */
 @Composable
 fun NowPlayingSheet(
     playerState: PlayerUiState,
@@ -148,6 +178,8 @@ fun NowPlayingSheet(
         mutableStateOf(if (openToQueue) NowPlayingTab.QUEUE else NowPlayingTab.PLAYER)
     }
     var showPlaylistPicker by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var showAudioInfoDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
 
     val activeTrack = playerState.currentTrack ?: return
@@ -163,6 +195,45 @@ fun NowPlayingSheet(
     LaunchedEffect(selectedTab, showInlineLyrics) {
         onOverlayArtworkHiddenChanged?.invoke(selectedTab != NowPlayingTab.PLAYER || showInlineLyrics)
     }
+
+    if (showAudioInfoDialog) {
+        AlertDialog(
+            onDismissRequest = { showAudioInfoDialog = false },
+            containerColor = colors.surface,
+            title = { Text("Audio stream", color = colors.onSurfaceHighest) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (playerState.audioFormatBadge.contains("Dolby", ignoreCase = true) ||
+                            activeTrack.isDolbyAtmos
+                        ) {
+                            DolbyDoubleDEmblem(
+                                color = colors.primaryHigh,
+                                modifier = Modifier.padding(end = 6.dp),
+                            )
+                        }
+                        Text(
+                            text = playerState.audioFormatBadge.ifBlank { "Standard stereo" },
+                            color = colors.primaryHigh,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Text(
+                        text = "${activeTrack.title} • ${activeTrack.artist}",
+                        color = colors.onSurfaceLow,
+                        fontSize = 13.5.sp,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAudioInfoDialog = false }) {
+                    Text("Done", color = colors.primaryHigh)
+                }
+            },
+        )
+    }
+
     if (showPlaylistPicker) {
         val currentTrack = activeTrack
         val selectablePlaylists = playlists.filter {
@@ -286,15 +357,15 @@ fun NowPlayingSheet(
         )
     }
 
-    Box(
-        modifier = modifier.fillMaxSize(),
-    ) {
+    Box(modifier = modifier.fillMaxSize()) {
         if (showBackdrop) {
             NativeBlurredCoverBackdrop(
                 imageUrl = activeTrack.thumbnailUrl,
                 title = activeTrack.title,
                 blurRadius = 56.dp,
                 scrimAlpha = 0.56f,
+                bottomScrimExtra = -0.14f,
+                topScrimExtra = 0.24f,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -305,7 +376,7 @@ fun NowPlayingSheet(
                 .statusBarsPadding()
                 .navigationBarsPadding(),
         ) {
-            // Top bar with drag-to-collapse gesture, collapse chevron & One UI segmented toggle
+            // Minimal Samsung Music top bar: Collapse chevron (left) | Lyrics, Quality, More (right)
             val dragModifier = if (onDragDeltaY != null || onDragEnd != null) {
                 Modifier.pointerInput(Unit) {
                     val velocityTracker = VelocityTracker()
@@ -329,77 +400,215 @@ fun NowPlayingSheet(
                 Modifier
             }
 
+            val glassFill = if (colors.isDark) Color(0x4224242C) else Color(0xCCF4F4F8)
+            val glassBorderBrush = Brush.verticalGradient(
+                colors = listOf(colors.floatingBorderTop, colors.floatingBorderBottom),
+            )
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .graphicsLayer { alpha = contentAlpha }
                     .then(dragModifier)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                // One UI floating circular glass collapse button
+                val collapseLabel = if (selectedTab != NowPlayingTab.PLAYER) "Back to player" else "Collapse player"
                 Box(
                     modifier = Modifier
                         .size(48.dp)
                         .testTag("now_playing_collapse")
+                        .semantics { contentDescription = collapseLabel }
+                        .background(glassFill, CircleShape)
+                        .border(0.8.dp, glassBorderBrush, CircleShape)
                         .oneUiRecoilClickable(
                             scaleDown = OneUiMotion.RecoilButtonScale,
-                            shape = OneUiShapes.Pill,
-                            onClick = onDismiss,
+                            shape = CircleShape,
+                            onClick = {
+                                if (selectedTab != NowPlayingTab.PLAYER) {
+                                    selectedTab = NowPlayingTab.PLAYER
+                                } else {
+                                    onDismiss()
+                                }
+                            },
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = "Collapse player",
-                        tint = colors.onSurfaceHighest,
-                        modifier = Modifier.size(30.dp),
+                    OneUiCollapseChevronIcon(
+                        color = colors.onSurfaceHighest,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
 
-                Spacer(modifier = Modifier.weight(1f))
-
-                // RoundedTabLayout-inspired segmented switcher
-                Row(
-                    modifier = Modifier
-                        .height(38.dp)
-                        .clip(OneUiShapes.Pill)
-                        .background(colors.surfacePill.copy(alpha = 0.72f))
-                        .padding(3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                // Subtle centered pane title only when viewing full Lyrics or Up Next
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    NowPlayingTab.entries.forEach { tab ->
-                        val active = tab == selectedTab
-                        Box(
-                            modifier = Modifier
-                                .height(32.dp)
-                                .clip(OneUiShapes.Pill)
-                                .background(
-                                    if (active) colors.surfaceContainerHigh else Color.Transparent,
-                                    OneUiShapes.Pill,
-                                )
-                                .oneUiRecoilClickable(
-                                    scaleDown = OneUiMotion.RecoilButtonScale,
-                                    shape = OneUiShapes.Pill,
-                                    onClick = { selectedTab = tab },
-                                )
-                                .padding(horizontal = 14.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = tab.label,
-                                color = if (active) colors.onSurfaceHighest else colors.onSurfaceLowest,
-                                fontSize = 12.5.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                            )
-                        }
+                    if (selectedTab != NowPlayingTab.PLAYER) {
+                        Text(
+                            text = selectedTab.label,
+                            color = colors.onSurfaceHighest,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                 }
 
-                Spacer(modifier = Modifier.weight(1f))
-                Spacer(modifier = Modifier.width(48.dp))
+                // One UI floating capsule pill grouping Lyrics, Equalizer, and Overflow actions
+                Box {
+                    Row(
+                        modifier = Modifier
+                            .height(48.dp)
+                            .background(glassFill, OneUiShapes.Pill)
+                            .border(0.8.dp, glassBorderBrush, OneUiShapes.Pill),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val lyricsActive = selectedTab == NowPlayingTab.LYRICS || showInlineLyrics
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("now_playing_lyrics_button")
+                                .semantics { contentDescription = "Lyrics" }
+                                .oneUiRecoilClickable(
+                                    scaleDown = OneUiMotion.RecoilButtonScale,
+                                    shape = CircleShape,
+                                    onClick = {
+                                        if (selectedTab == NowPlayingTab.PLAYER) {
+                                            showInlineLyrics = !showInlineLyrics
+                                        } else {
+                                            selectedTab = if (selectedTab == NowPlayingTab.LYRICS) {
+                                                NowPlayingTab.PLAYER
+                                            } else {
+                                                NowPlayingTab.LYRICS
+                                            }
+                                        }
+                                    },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (lyricsActive) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .background(colors.primaryHigh.copy(alpha = 0.24f), CircleShape),
+                                )
+                            }
+                            OneUiLyricsLinesIcon(
+                                color = if (lyricsActive) colors.primaryHigh else colors.onSurfaceHighest,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("now_playing_audio_info")
+                                .semantics { contentDescription = "Audio stream quality" }
+                                .oneUiRecoilClickable(
+                                    scaleDown = OneUiMotion.RecoilButtonScale,
+                                    shape = CircleShape,
+                                    onClick = { showAudioInfoDialog = true },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            OneUiEqualizerBarsIcon(
+                                color = colors.onSurfaceHighest,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("now_playing_more_button")
+                                .semantics { contentDescription = "More options" }
+                                .oneUiRecoilClickable(
+                                    scaleDown = OneUiMotion.RecoilButtonScale,
+                                    shape = CircleShape,
+                                    onClick = { showOverflowMenu = true },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            OneUiOverflowDotsIcon(
+                                color = colors.onSurfaceHighest,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = showOverflowMenu,
+                        onDismissRequest = { showOverflowMenu = false },
+                        containerColor = colors.surface,
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Full lyrics", color = colors.onSurfaceHighest) },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Lyrics, contentDescription = null, tint = colors.onSurfaceHigh)
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                selectedTab = NowPlayingTab.LYRICS
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Up Next queue", color = colors.onSurfaceHighest) },
+                            leadingIcon = {
+                                Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null, tint = colors.onSurfaceHigh)
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                selectedTab = NowPlayingTab.QUEUE
+                            },
+                        )
+                        if (isSignedIn) {
+                            DropdownMenuItem(
+                                text = { Text("Add to playlist", color = colors.onSurfaceHighest) },
+                                leadingIcon = {
+                                    Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null, tint = colors.onSurfaceHigh)
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showPlaylistPicker = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (isDisliked) "Remove dislike" else "Dislike song",
+                                        color = colors.onSurfaceHighest,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        if (isDisliked) Icons.Rounded.ThumbDown else Icons.Outlined.ThumbDown,
+                                        contentDescription = null,
+                                        tint = colors.onSurfaceHigh,
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onToggleDislike()
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Audio quality", color = colors.onSurfaceHighest) },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = colors.onSurfaceHigh)
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                showAudioInfoDialog = true
+                            },
+                        )
+                    }
+                }
             }
 
-            // Tab content
+            // Main content area
             AnimatedContent(
                 targetState = selectedTab,
                 transitionSpec = {
@@ -413,12 +622,12 @@ fun NowPlayingSheet(
                     NowPlayingTab.PLAYER -> PlayerControlPane(
                         playerState = playerState,
                         isLiked = isLiked,
-                        isDisliked = isDisliked,
                         showAddToPlaylist = isSignedIn,
                         showArtwork = showArtwork,
                         showInlineLyrics = showInlineLyrics,
                         contentAlpha = contentAlpha,
                         onToggleInlineLyrics = { showInlineLyrics = !showInlineLyrics },
+                        onOpenQueue = { selectedTab = NowPlayingTab.QUEUE },
                         onArtworkSlotPositioned = onArtworkSlotPositioned,
                         onTogglePlayPause = onTogglePlayPause,
                         onSkipNext = onSkipNext,
@@ -427,7 +636,6 @@ fun NowPlayingSheet(
                         onToggleShuffle = onToggleShuffle,
                         onCycleRepeat = onCycleRepeat,
                         onToggleLike = onToggleLike,
-                        onToggleDislike = onToggleDislike,
                         onOpenPlaylistPicker = { showPlaylistPicker = true },
                     )
                     NowPlayingTab.LYRICS -> LyricsPane(
@@ -447,16 +655,17 @@ fun NowPlayingSheet(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PlayerControlPane(
     playerState: PlayerUiState,
     isLiked: Boolean,
-    isDisliked: Boolean,
     showAddToPlaylist: Boolean,
     showArtwork: Boolean,
     showInlineLyrics: Boolean,
     contentAlpha: Float,
     onToggleInlineLyrics: () -> Unit,
+    onOpenQueue: () -> Unit,
     onArtworkSlotPositioned: ((LayoutCoordinates) -> Unit)?,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
@@ -465,7 +674,6 @@ private fun PlayerControlPane(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleLike: () -> Unit,
-    onToggleDislike: () -> Unit,
     onOpenPlaylistPicker: () -> Unit,
 ) {
     val currentTrack = playerState.currentTrack ?: return
@@ -495,34 +703,29 @@ private fun PlayerControlPane(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 26.dp, vertical = 14.dp),
+            .padding(horizontal = 22.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Spacer(modifier = Modifier.weight(0.6f))
+        Spacer(modifier = Modifier.weight(0.25f))
 
-        // Artwork & inline synced lyrics crossfade stage
+        // Large rounded squircle artwork with "Synced lyrics" badge tucked inside bottom-left corner
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(318.dp),
+                .height(322.dp),
             contentAlignment = Alignment.Center,
         ) {
             val targetArtworkSize = minOf(maxWidth, NowPlayingMetrics.ArtworkSize)
 
-            // Invisible/positioned anchor box reporting exact unscaled slot coordinates for morph
             Box(
                 modifier = Modifier
                     .size(targetArtworkSize)
                     .onGloballyPositioned { coords -> onArtworkSlotPositioned?.invoke(coords) },
                 contentAlignment = Alignment.Center,
             ) {
-                ArtworkCard(
-                    imageUrl = currentTrack.thumbnailUrl,
-                    title = currentTrack.title,
-                    size = targetArtworkSize,
-                    shape = NowPlayingMetrics.ArtworkShape,
-                    labelSize = 24.sp,
+                Box(
                     modifier = Modifier
+                        .size(targetArtworkSize)
                         .alpha(if (showArtwork || showInlineLyrics) 1f else 0f)
                         .graphicsLayer {
                             scaleX = artworkScale
@@ -536,32 +739,43 @@ private fun PlayerControlPane(
                             indication = null,
                             onClick = onToggleInlineLyrics,
                         ),
-                )
+                ) {
+                    ArtworkCard(
+                        imageUrl = currentTrack.thumbnailUrl,
+                        title = currentTrack.title,
+                        size = targetArtworkSize,
+                        shape = NowPlayingMetrics.ArtworkShape,
+                        labelSize = 24.sp,
+                    )
+
+                    // "Synced lyrics" pill tucked snugly inside the artwork's bottom-left corner
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = hasSyncedLyrics && !showInlineLyrics && showArtwork,
+                        enter = fadeIn(tween(220)),
+                        exit = fadeOut(tween(140)),
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .graphicsLayer { alpha = contentAlpha },
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(topEnd = 14.dp))
+                                .background(Color.Black.copy(alpha = 0.54f))
+                                .clickable { onToggleInlineLyrics() }
+                                .padding(start = 14.dp, end = 12.dp, top = 6.dp, bottom = 7.dp),
+                        ) {
+                            Text(
+                                text = "Synced lyrics",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
             }
 
-            // "Synced lyrics" badge tucked softly under the cover edge when paused/playing
-            androidx.compose.animation.AnimatedVisibility(
-                visible = hasSyncedLyrics && !showInlineLyrics && showArtwork,
-                enter = fadeIn(tween(220)),
-                exit = fadeOut(tween(140)),
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = 10.dp, bottom = 0.dp)
-                    .graphicsLayer { alpha = contentAlpha },
-            ) {
-                Text(
-                    text = "Synced lyrics",
-                    color = colors.onSurfaceHigh.copy(alpha = 0.84f),
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier
-                        .clip(OneUiShapes.Pill)
-                        .clickable { onToggleInlineLyrics() }
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                )
-            }
-
-            // Crossfaded inline centered synced lyrics directly over the dimmed cover art
+            // Crossfaded inline centered synced lyrics directly over dimmed cover art
             AnimatedContent(
                 targetState = showInlineLyrics,
                 transitionSpec = {
@@ -610,75 +824,88 @@ private fun PlayerControlPane(
             }
         }
 
-        Spacer(modifier = Modifier.weight(0.9f))
+        Spacer(modifier = Modifier.height(22.dp))
 
-        // Track Title + Artist + Like Button
-        Row(
+        // Centered marquee track title with soft horizontal edge fade + centered artist name
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer { alpha = contentAlpha },
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = currentTrack.title,
+                color = colors.onSurfaceHighest,
+                fontSize = 23.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                0f to Color.Transparent,
+                                0.08f to Color.Black,
+                                0.92f to Color.Black,
+                                1f to Color.Transparent,
+                            ),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    }
+                    .basicMarquee(
+                        iterations = Int.MAX_VALUE,
+                        velocity = 28.dp,
+                    ),
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = currentTrack.artist,
+                color = colors.onSurfaceHighest.copy(alpha = 0.78f),
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+        }
+
+        Spacer(modifier = Modifier.weight(1f))
+
+        // Spacious 3-icon action bar matching screenshot: Queue | Heart | Add (or Lyrics when signed out)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer { alpha = contentAlpha }
+                .padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = currentTrack.title,
-                    color = colors.onSurfaceHighest,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = currentTrack.artist,
-                    color = colors.onSurfaceLow,
-                    fontSize = 15.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(modifier = Modifier.width(4.dp))
-            if (showAddToPlaylist) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("now_playing_add_to_playlist")
-                        .oneUiRecoilClickable(
-                            scaleDown = OneUiMotion.RecoilButtonScale,
-                            shape = CircleShape,
-                            onClick = onOpenPlaylistPicker,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                        contentDescription = "Add to playlist",
-                        tint = colors.onSurfaceLow,
-                        modifier = Modifier.size(25.dp),
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("now_playing_dislike_button")
-                        .oneUiRecoilClickable(
-                            scaleDown = OneUiMotion.RecoilButtonScale,
-                            shape = CircleShape,
-                            onClick = onToggleDislike,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = if (isDisliked) Icons.Rounded.ThumbDown else Icons.Outlined.ThumbDown,
-                        contentDescription = if (isDisliked) "Remove dislike" else "Dislike song",
-                        tint = if (isDisliked) colors.onSurfaceHighest else colors.onSurfaceLow,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-            }
             Box(
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(52.dp)
+                    .testTag("now_playing_queue_button")
+                    .oneUiRecoilClickable(
+                        scaleDown = OneUiMotion.RecoilButtonScale,
+                        shape = CircleShape,
+                        onClick = onOpenQueue,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                    contentDescription = "Up Next queue",
+                    tint = colors.onSurfaceHighest,
+                    modifier = Modifier.size(25.dp),
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(52.dp)
                     .testTag("now_playing_like_button")
                     .oneUiRecoilClickable(
                         scaleDown = OneUiMotion.RecoilButtonScale,
@@ -690,92 +917,128 @@ private fun PlayerControlPane(
                 Icon(
                     imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                     contentDescription = if (isLiked) "Unlike" else "Like",
-                    tint = if (isLiked) colors.functionalRed else colors.onSurfaceLow,
+                    tint = if (isLiked) colors.functionalRed else colors.onSurfaceHighest,
                     modifier = Modifier.size(26.dp),
                 )
+            }
+
+            if (showAddToPlaylist) {
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .testTag("now_playing_add_to_playlist")
+                        .oneUiRecoilClickable(
+                            scaleDown = OneUiMotion.RecoilButtonScale,
+                            shape = CircleShape,
+                            onClick = onOpenPlaylistPicker,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Add to playlist",
+                        tint = colors.onSurfaceHighest,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .testTag("now_playing_inline_lyrics_action")
+                        .oneUiRecoilClickable(
+                            scaleDown = OneUiMotion.RecoilButtonScale,
+                            shape = CircleShape,
+                            onClick = onToggleInlineLyrics,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lyrics,
+                        contentDescription = "Toggle synced lyrics",
+                        tint = if (showInlineLyrics) colors.primaryHigh else colors.onSurfaceHighest,
+                        modifier = Modifier.size(23.dp),
+                    )
+                }
             }
         }
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Audio quality pill badge
-        Row(
-            modifier = Modifier
-                .align(Alignment.Start)
-                .graphicsLayer { alpha = contentAlpha }
-                .clip(OneUiShapes.Pill)
-                .background(colors.surfacePill.copy(alpha = 0.72f))
-                .border(0.6.dp, colors.artRimStroke, OneUiShapes.Pill)
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (playerState.audioFormatBadge.contains("Dolby", ignoreCase = true) ||
-                currentTrack.isDolbyAtmos
-            ) {
-                DolbyDoubleDEmblem(
-                    color = colors.onSurfaceHigh,
-                    modifier = Modifier.padding(end = 5.dp),
-                )
+        // Clean thin white seekbar matching Samsung Music
+        val sliderState = remember { SliderState(value = playerState.progress.coerceIn(0f, 1f)) }
+        LaunchedEffect(playerState.progress, isDragging) {
+            if (!isDragging) {
+                sliderState.value = playerState.progress.coerceIn(0f, 1f)
             }
-            Text(
-                text = playerState.audioFormatBadge,
-                color = colors.onSurfaceHigh,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Medium,
-            )
         }
-
-        Spacer(modifier = Modifier.height(18.dp))
-
-        // One UI SeekBar
-        val sliderValue = if (isDragging) dragFraction else playerState.progress
+        val sliderInteraction = remember { MutableInteractionSource() }
         Slider(
-            value = sliderValue,
+            state = sliderState,
             onValueChange = { fraction ->
                 isDragging = true
                 dragFraction = fraction
+                sliderState.value = fraction
             },
             onValueChangeFinished = {
                 isDragging = false
                 val targetMs = (dragFraction * playerState.durationMs).toLong()
                 onSeekTo(targetMs)
             },
-            colors = SliderDefaults.colors(
-                thumbColor = colors.onSurfaceHighest,
-                activeTrackColor = colors.primary,
-                inactiveTrackColor = colors.onSurfaceHighest.copy(alpha = 0.16f),
-            ),
+            interactionSource = sliderInteraction,
+            thumb = {
+                Box(
+                    modifier = Modifier
+                        .size(14.dp)
+                        .background(colors.onSurfaceHighest, CircleShape),
+                )
+            },
+            track = { state ->
+                SliderDefaults.Track(
+                    sliderState = state,
+                    modifier = Modifier.height(2.5.dp),
+                    colors = SliderDefaults.colors(
+                        activeTrackColor = colors.onSurfaceHighest,
+                        inactiveTrackColor = colors.onSurfaceHighest.copy(alpha = 0.24f),
+                    ),
+                    drawStopIndicator = null,
+                    thumbTrackGapSize = 0.dp,
+                )
+            },
             modifier = Modifier
                 .fillMaxWidth()
-                .graphicsLayer { alpha = contentAlpha },
+                .graphicsLayer { alpha = contentAlpha }
+                .padding(horizontal = 4.dp),
         )
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .graphicsLayer { alpha = contentAlpha },
+                .graphicsLayer { alpha = contentAlpha }
+                .padding(horizontal = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             val displayPos = if (isDragging) (dragFraction * playerState.durationMs).toLong() else playerState.positionMs
             Text(
                 text = formatDurationMillis(displayPos),
-                color = colors.onSurfaceLowest,
+                color = colors.onSurfaceHighest.copy(alpha = 0.85f),
                 fontSize = 12.5.sp,
             )
             Text(
                 text = formatDurationMillis(playerState.durationMs),
-                color = colors.onSurfaceLowest,
+                color = colors.onSurfaceHighest.copy(alpha = 0.85f),
                 fontSize = 12.5.sp,
             )
         }
 
-        Spacer(modifier = Modifier.height(22.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
-        // Playback Controls Row
+        // 5 minimalist floating transport icons (no heavy solid circle behind Play/Pause!)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .graphicsLayer { alpha = contentAlpha },
+                .graphicsLayer { alpha = contentAlpha }
+                .padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -792,8 +1055,12 @@ private fun PlayerControlPane(
                 Icon(
                     imageVector = Icons.Rounded.Shuffle,
                     contentDescription = "Shuffle",
-                    tint = if (playerState.shuffleEnabled) colors.primaryHigh else colors.onSurfaceLowest,
-                    modifier = Modifier.size(24.dp),
+                    tint = if (playerState.shuffleEnabled) {
+                        colors.primaryHigh
+                    } else {
+                        colors.onSurfaceHighest.copy(alpha = 0.85f)
+                    },
+                    modifier = Modifier.size(23.dp),
                 )
             }
 
@@ -811,33 +1078,33 @@ private fun PlayerControlPane(
                     imageVector = Icons.Rounded.SkipPrevious,
                     contentDescription = "Previous",
                     tint = colors.onSurfaceHighest,
-                    modifier = Modifier.size(38.dp),
+                    modifier = Modifier.size(34.dp),
                 )
             }
 
             Box(
                 modifier = Modifier
-                    .size(72.dp)
+                    .size(64.dp)
+                    .testTag("now_playing_play_pause")
                     .oneUiRecoilClickable(
                         scaleDown = OneUiMotion.RecoilButtonScale,
                         shape = CircleShape,
                         onClick = onTogglePlayPause,
-                    )
-                    .background(colors.onSurfaceHighest, CircleShape),
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 if (playerState.isBuffering) {
                     CircularProgressIndicator(
-                        color = colors.background,
-                        strokeWidth = 3.dp,
+                        color = colors.onSurfaceHighest,
+                        strokeWidth = 2.5.dp,
                         modifier = Modifier.size(28.dp),
                     )
                 } else {
                     Icon(
                         imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (playerState.isPlaying) "Pause" else "Play",
-                        tint = colors.background,
-                        modifier = Modifier.size(38.dp),
+                        tint = colors.onSurfaceHighest,
+                        modifier = Modifier.size(44.dp),
                     )
                 }
             }
@@ -856,7 +1123,7 @@ private fun PlayerControlPane(
                     imageVector = Icons.Rounded.SkipNext,
                     contentDescription = "Next",
                     tint = colors.onSurfaceHighest,
-                    modifier = Modifier.size(38.dp),
+                    modifier = Modifier.size(34.dp),
                 )
             }
 
@@ -877,13 +1144,17 @@ private fun PlayerControlPane(
                         Icons.Rounded.Repeat
                     },
                     contentDescription = "Repeat",
-                    tint = if (playerState.repeatMode != RepeatMode.OFF) colors.primaryHigh else colors.onSurfaceLowest,
-                    modifier = Modifier.size(24.dp),
+                    tint = if (playerState.repeatMode != RepeatMode.OFF) {
+                        colors.primaryHigh
+                    } else {
+                        colors.onSurfaceHighest.copy(alpha = 0.85f)
+                    },
+                    modifier = Modifier.size(23.dp),
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(22.dp))
     }
 }
 
@@ -1117,3 +1388,104 @@ private fun QueuePane(
         }
     }
 }
+
+@Composable
+private fun OneUiCollapseChevronIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val stroke = 1.9.dp.toPx()
+        val path = Path().apply {
+            moveTo(size.width * 0.16f, size.height * 0.34f)
+            lineTo(size.width * 0.50f, size.height * 0.68f)
+            lineTo(size.width * 0.84f, size.height * 0.34f)
+        }
+        drawPath(
+            path = path,
+            color = color,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+    }
+}
+
+@Composable
+private fun OneUiLyricsLinesIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val stroke = 1.8.dp.toPx()
+        drawLine(
+            color = color,
+            start = Offset(size.width * 0.14f, size.height * 0.24f),
+            end = Offset(size.width * 0.86f, size.height * 0.24f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(size.width * 0.14f, size.height * 0.50f),
+            end = Offset(size.width * 0.86f, size.height * 0.50f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(size.width * 0.14f, size.height * 0.76f),
+            end = Offset(size.width * 0.56f, size.height * 0.76f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawCircle(
+            color = color,
+            radius = stroke * 0.9f,
+            center = Offset(size.width * 0.78f, size.height * 0.76f),
+        )
+    }
+}
+
+@Composable
+private fun OneUiEqualizerBarsIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val stroke = 1.85.dp.toPx()
+        val fractions = floatArrayOf(0.38f, 0.72f, 0.96f, 0.58f, 0.34f)
+        val step = size.width * 0.20f
+        val startX = size.width * 0.10f
+        fractions.forEachIndexed { idx, frac ->
+            val x = startX + idx * step
+            val halfH = (size.height * frac * 0.44f)
+            val cy = size.height / 2f
+            drawLine(
+                color = color,
+                start = Offset(x, cy - halfH),
+                end = Offset(x, cy + halfH),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+@Composable
+private fun OneUiOverflowDotsIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val cx = size.width / 2f
+        val r = 1.65.dp.toPx()
+        val positions = floatArrayOf(0.24f, 0.50f, 0.76f)
+        positions.forEach { frac ->
+            drawCircle(
+                color = color,
+                radius = r,
+                center = Offset(cx, size.height * frac),
+            )
+        }
+    }
+}
+
