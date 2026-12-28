@@ -2,6 +2,7 @@ package com.noah060315.oneuimusic
 
 import com.metrolist.innertubex.pages.ArtistRef
 import com.metrolist.innertubex.pages.SongItem
+import com.noah060315.oneuimusic.data.HomeRowLayout
 import com.noah060315.oneuimusic.data.HomeRowOrganizer
 import com.noah060315.oneuimusic.data.SongVersionFilter
 import com.noah060315.oneuimusic.data.model.FeedSection
@@ -159,5 +160,21 @@ class HomeRowAndSongFilterTest {
 
         val clampedUp = HomeRowOrganizer.moveRow(customOrder, HomeRowOrganizer.extraSectionKey("Start radio"), -1)
         assertEquals(customOrder, clampedUp)
+    }
+
+    @Test
+    fun homeRowLayoutLimitsEveryRowToFourVerticalByThreeHorizontal() {
+        val twentyItems = (1..20).map { "item_$it" }
+        val columns = HomeRowLayout.compactGridColumns(twentyItems)
+        assertEquals(3, columns.size)
+        assertTrue(columns.all { it.size == 4 })
+        assertEquals(12, HomeRowLayout.horizontalRowItems(twentyItems).size)
+
+        val tenItems = (1..10).map { "item_$it" }
+        val partialColumns = HomeRowLayout.compactGridColumns(tenItems)
+        assertEquals(listOf(4, 4, 2), partialColumns.map { it.size })
+
+        assertFalse(HomeRowLayout.shouldUseCompactGrid(4))
+        assertTrue(HomeRowLayout.shouldUseCompactGrid(5))
     }
 }

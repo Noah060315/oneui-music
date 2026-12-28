@@ -38,17 +38,16 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 
 data class PlayerUiState(
-    val currentTrack: Track = SampleCatalog.defaultMiniPlayerTrack,
+    val currentTrack: Track? = null,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
-    val isPreviewTrack: Boolean = true,
-    val positionMs: Long = 128_000L,
-    val durationMs: Long = 214_000L,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
     val queue: List<Track> = emptyList(),
     val currentIndex: Int = 0,
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.OFF,
-    val audioFormatBadge: String = "Dolby Atmos",
+    val audioFormatBadge: String = "",
     val errorMessage: String? = null,
     val lyrics: LyricsState = LyricsState(),
 ) {
@@ -221,7 +220,6 @@ class MusicPlayerController(
         _state.update {
             it.copy(
                 currentTrack = track,
-                isPreviewTrack = false,
                 isBuffering = true,
                 isPlaying = false,
                 positionMs = startPositionMs,
@@ -246,7 +244,7 @@ class MusicPlayerController(
                 if (songVersion != null && songVersion.id != track.id) {
                     targetTrack = songVersion
                     _state.update { current ->
-                        if (current.currentTrack.id == track.id) {
+                        if (current.currentTrack?.id == track.id) {
                             val updatedQueue = current.queue.map { queued ->
                                 if (queued.id == track.id) songVersion else queued
                             }
@@ -273,7 +271,7 @@ class MusicPlayerController(
                 )
                 if (related.isNotEmpty()) {
                     _state.update { current ->
-                        if (current.currentTrack.id == targetTrack.id) {
+                        if (current.currentTrack?.id == targetTrack.id) {
                             val merged = (listOf(targetTrack) + related.filterNot { it.id == targetTrack.id }).distinctBy { it.id }
                             current.copy(queue = merged, currentIndex = 0)
                         } else {
@@ -321,7 +319,7 @@ class MusicPlayerController(
             _state.update {
                 it.copy(
                     audioFormatBadge = formatLabel,
-                    currentTrack = it.currentTrack.copy(qualityLabel = formatLabel),
+                    currentTrack = it.currentTrack?.copy(qualityLabel = formatLabel),
                     errorMessage = null,
                 )
             }
@@ -356,14 +354,15 @@ class MusicPlayerController(
 
     private fun handlePlaybackError(error: PlaybackException) {
         val current = _state.value
+        val activeTrack = current.currentTrack
         val playable = activePlayable
-        if (!current.isPreviewTrack && playable != null && retryCountForCurrent < 2) {
+        if (activeTrack != null && playable != null && retryCountForCurrent < 2) {
             retryCountForCurrent++
             excludedClientsForCurrent += playable.stream.profileId
             resolveJob?.cancel()
             resolveJob = scope.launch {
                 val prefs = preferencesRepository.preferences.first()
-                resolveAndStart(current.currentTrack, prefs.audioQuality, current.positionMs)
+                resolveAndStart(activeTrack, prefs.audioQuality, current.positionMs)
             }
         } else {
             _state.update {
@@ -377,25 +376,7 @@ class MusicPlayerController(
     }
 
     fun togglePlayPause() {
-        val current = _state.value
-        if (current.isPreviewTrack) {
-            // Turning the initial screenshot track into a real playable stream via InnerTubeX search
-            playMediaCard(
-                MediaCardItem(
-                    id = current.currentTrack.id,
-                    title = "Value",
-                    subtitle = current.currentTrack.artist,
-                    thumbnailUrl = current.currentTrack.thumbnailUrl,
-                    kind = MediaKind.SONG,
-                    videoId = null,
-                    browseId = null,
-                    playlistId = null,
-                    fallbackSearchQuery = "Thimlife Value Alessa",
-                ),
-            )
-            return
-        }
-
+        if (_state.value.currentTrack == null) return
         val player = ensureServiceAndPlayer() ?: return
         if (player.isPlaying) {
             player.pause()
@@ -406,10 +387,7 @@ class MusicPlayerController(
 
     fun skipNext() {
         val current = _state.value
-        if (current.isPreviewTrack || current.queue.isEmpty()) {
-            playMediaCard(SampleCatalog.defaultListenAgain.first())
-            return
-        }
+        if (current.currentTrack == null || current.queue.isEmpty()) return
         val nextIdx = QueueManager.nextIndex(
             currentIndex = current.currentIndex,
             size = current.queue.size,
@@ -422,7 +400,7 @@ class MusicPlayerController(
 
     fun skipPrevious() {
         val current = _state.value
-        if (current.isPreviewTrack || current.queue.isEmpty()) return
+        if (current.currentTrack == null || current.queue.isEmpty()) return
         val prevIdx = QueueManager.previousIndex(
             currentIndex = current.currentIndex,
             size = current.queue.size,
@@ -438,16 +416,16 @@ class MusicPlayerController(
 
     fun seekTo(positionMs: Long) {
         val current = _state.value
+        val activeTrack = current.currentTrack ?: return
         val clamped = positionMs.coerceIn(0L, current.durationMs.coerceAtLeast(1L))
         playbackReporter.onSeek(fromPositionMs = current.positionMs, toPositionMs = clamped)
         _state.update { it.copy(positionMs = clamped) }
-        if (current.isPreviewTrack) return
 
         val playable = activePlayable
         val player = PlaybackEngineBridge.exoPlayer ?: return
         if (playable is PlayableStream.Sabr) {
             // SABR seeks by restarting the segmented flow from the requested timestamp.
-            PlaybackEngineBridge.playStream(player, current.currentTrack, playable, clamped)
+            PlaybackEngineBridge.playStream(player, activeTrack, playable, clamped)
         } else {
             player.seekTo(clamped)
         }
@@ -469,10 +447,8 @@ class MusicPlayerController(
     }
 
     fun loadLyricsForCurrent() {
-        val current = _state.value
-        if (!current.isPreviewTrack) {
-            loadLyricsForVideo(current.currentTrack.id)
-        }
+        val activeTrack = _state.value.currentTrack ?: return
+        loadLyricsForVideo(activeTrack.id)
     }
 
     fun dismissError() {
@@ -485,7 +461,7 @@ class MusicPlayerController(
             _state.update { it.copy(lyrics = LyricsState(isLoading = true)) }
             val result = repository.loadLyrics(videoId)
             _state.update { current ->
-                if (current.currentTrack.id == videoId) {
+                if (current.currentTrack?.id == videoId) {
                     current.copy(lyrics = result)
                 } else {
                     current

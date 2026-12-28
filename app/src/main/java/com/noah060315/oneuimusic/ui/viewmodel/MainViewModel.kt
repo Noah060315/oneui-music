@@ -396,7 +396,9 @@ class MainViewModel(
     }
 
     fun openNowPlaying() {
-        _isNowPlayingOpen.value = true
+        if (playerState.value.currentTrack != null) {
+            _isNowPlayingOpen.value = true
+        }
     }
 
     fun closeNowPlaying() {
@@ -634,9 +636,9 @@ class MainViewModel(
 
     fun toggleLikeCurrent() {
         val current = playerState.value
-        val track = current.currentTrack
+        val track = current.currentTrack ?: return
         viewModelScope.launch {
-            if (accountState.value.isSignedIn && !current.isPreviewTrack) {
+            if (accountState.value.isSignedIn) {
                 val isLiked = track.id in accountState.value.library.likedSongIds
                 val res = if (isLiked) repository.unlikeTrack(track) else repository.likeTrack(track)
                 res.onSuccess {
@@ -655,8 +657,8 @@ class MainViewModel(
 
     fun dislikeCurrentTrack() {
         val current = playerState.value
-        val track = current.currentTrack
-        if (current.isPreviewTrack || !accountState.value.isSignedIn) {
+        val track = current.currentTrack ?: return
+        if (!accountState.value.isSignedIn) {
             openLogin()
             return
         }

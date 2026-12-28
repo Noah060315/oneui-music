@@ -34,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.noah060315.oneuimusic.data.HomeRowLayout
 import com.noah060315.oneuimusic.data.model.DiscoverFeedData
 import com.noah060315.oneuimusic.data.model.MediaCardItem
 import com.noah060315.oneuimusic.ui.components.ArtworkCard
@@ -160,73 +161,86 @@ fun DiscoverScreen(
                 Spacer(modifier = Modifier.height(6.dp))
 
                 if (idx == 0) {
-                    OneUiGroupedCard(
-                        modifier = Modifier.padding(horizontal = OneUiSpacing.ScreenHorizontal),
-                    ) {
-                        section.items.take(8).forEachIndexed { rowIndex, trackItem ->
-                            val isRowPlaying = isPlaying && trackItem.videoId != null && trackItem.videoId == currentPlayingTrackId
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .oneUiRecoilClickable(
-                                        scaleDown = OneUiMotion.RecoilListScale,
-                                        shape = RoundedCornerShape(0.dp),
-                                        onClick = { onCardClick(trackItem) },
-                                    )
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "${rowIndex + 1}",
-                                    color = if (rowIndex < 3) colors.primaryHigh else colors.onSurfaceLowest,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.width(24.dp),
-                                )
-                                ArtworkCard(
-                                    imageUrl = trackItem.thumbnailUrl,
-                                    title = trackItem.title,
-                                    size = 48.dp,
-                                    shape = OneUiShapes.MiniThumb,
-                                    labelSize = 10.sp,
-                                )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = trackItem.title,
-                                        color = colors.onSurfaceHighest,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = trackItem.subtitle,
-                                        color = colors.onSurfaceLowest,
-                                        fontSize = 12.5.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                OneUiPillPlayButton(
-                                    isPlaying = isRowPlaying,
-                                    width = 48.dp,
-                                    height = 32.dp,
-                                    onClick = { onPlayCard(trackItem, section.items) },
-                                )
-                            }
-                            if (rowIndex < section.items.take(8).lastIndex) {
-                                OneUiInsetDivider(startInset = 98.dp)
-                            }
-                        }
-                    }
-                } else {
+                    val columns = HomeRowLayout.compactGridColumns(section.items)
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = OneUiSpacing.ScreenHorizontal),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        itemsIndexed(section.items, key = { cardIdx, card -> "${section.title}_${cardIdx}_${card.id}" }) { _, card ->
+                        itemsIndexed(
+                            items = columns,
+                            key = { colIdx, col -> "chart_col_${colIdx}_${col.firstOrNull()?.id.orEmpty()}" },
+                        ) { colIdx, columnItems ->
+                            OneUiGroupedCard(
+                                modifier = Modifier.width(292.dp),
+                            ) {
+                                columnItems.forEachIndexed { rowIndex, trackItem ->
+                                    val rank = colIdx * HomeRowLayout.MAX_VERTICAL_ITEMS + rowIndex + 1
+                                    val isRowPlaying = isPlaying && trackItem.videoId != null && trackItem.videoId == currentPlayingTrackId
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .oneUiRecoilClickable(
+                                                scaleDown = OneUiMotion.RecoilListScale,
+                                                shape = RoundedCornerShape(0.dp),
+                                                onClick = { onCardClick(trackItem) },
+                                            )
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "$rank",
+                                            color = if (rank <= 3) colors.primaryHigh else colors.onSurfaceLowest,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.width(26.dp),
+                                        )
+                                        ArtworkCard(
+                                            imageUrl = trackItem.thumbnailUrl,
+                                            title = trackItem.title,
+                                            size = 48.dp,
+                                            shape = OneUiShapes.MiniThumb,
+                                            labelSize = 10.sp,
+                                        )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = trackItem.title,
+                                                color = colors.onSurfaceHighest,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = trackItem.subtitle,
+                                                color = colors.onSurfaceLowest,
+                                                fontSize = 12.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        OneUiPillPlayButton(
+                                            isPlaying = isRowPlaying,
+                                            width = 48.dp,
+                                            height = 32.dp,
+                                            onClick = { onPlayCard(trackItem, section.items) },
+                                        )
+                                    }
+                                    if (rowIndex < columnItems.lastIndex) {
+                                        OneUiInsetDivider(startInset = 100.dp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    val visibleItems = HomeRowLayout.horizontalRowItems(section.items)
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = OneUiSpacing.ScreenHorizontal),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        itemsIndexed(visibleItems, key = { cardIdx, card -> "${section.title}_${cardIdx}_${card.id}" }) { _, card ->
                             Column(
                                 modifier = Modifier
                                     .width(136.dp)

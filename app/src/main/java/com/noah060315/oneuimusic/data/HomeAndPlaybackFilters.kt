@@ -269,3 +269,22 @@ object HomeRowOrganizer {
         return mutable
     }
 }
+
+/**
+ * Shared row-density limits: cap every shelf vertically at 4 songs/items and horizontally
+ * at a 4x3 grid (up to 3 columns, 12 items total when available).
+ */
+object HomeRowLayout {
+    const val MAX_VERTICAL_ITEMS = 4
+    const val MAX_HORIZONTAL_COLUMNS = 3
+    const val MAX_ROW_ITEMS = MAX_VERTICAL_ITEMS * MAX_HORIZONTAL_COLUMNS
+
+    fun <T> compactGridColumns(items: List<T>): List<List<T>> =
+        items.take(MAX_ROW_ITEMS).chunked(MAX_VERTICAL_ITEMS)
+
+    fun <T> horizontalRowItems(items: List<T>): List<T> =
+        items.take(MAX_ROW_ITEMS)
+
+    fun shouldUseCompactGrid(itemCount: Int): Boolean =
+        itemCount > MAX_VERTICAL_ITEMS
+}

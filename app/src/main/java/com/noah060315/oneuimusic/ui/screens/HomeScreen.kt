@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.noah060315.oneuimusic.data.HomeRowKind
+import com.noah060315.oneuimusic.data.HomeRowLayout
 import com.noah060315.oneuimusic.data.HomeRowOrganizer
 import com.noah060315.oneuimusic.data.SongVersionFilter
 import com.noah060315.oneuimusic.data.model.FeedSection
@@ -294,6 +295,9 @@ fun HomeScreen(
                         )
                     }
                     HomeRowKind.LISTEN_AGAIN -> item(key = "row_${row.key}") {
+                        val visibleItems = remember(listenAgainFiltered) {
+                            HomeRowLayout.horizontalRowItems(listenAgainFiltered)
+                        }
                         if (index > 0) Spacer(modifier = Modifier.height(20.dp))
                         Column(modifier = Modifier.fillMaxWidth()) {
                             OneUiSectionHeader(
@@ -302,7 +306,7 @@ fun HomeScreen(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             AnimatedContent(
-                                targetState = listenAgainFiltered,
+                                targetState = visibleItems,
                                 transitionSpec = {
                                     fadeIn(tween(240, easing = OneUiMotion.SineInOut80)) togetherWith
                                         fadeOut(tween(180, easing = OneUiMotion.SineInOut80))
@@ -319,7 +323,7 @@ fun HomeScreen(
                                             item = card,
                                             isPlaying = isCardPlaying,
                                             onCardClick = { onCardClick(card) },
-                                            onPlayClick = { onPlayCard(card, itemsList) },
+                                            onPlayClick = { onPlayCard(card, listenAgainFiltered) },
                                         )
                                     }
                                 }
@@ -328,20 +332,32 @@ fun HomeScreen(
                     }
                     HomeRowKind.MIXED_FOR_YOU -> item(key = "row_${row.key}") {
                         if (index > 0) Spacer(modifier = Modifier.height(20.dp))
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            OneUiSectionHeader(
+                        if (HomeRowLayout.shouldUseCompactGrid(mixedFiltered.size)) {
+                            CompactTrackGridShelf(
                                 title = "Mixed for you",
+                                items = mixedFiltered,
+                                currentPlayingTrackId = currentPlayingTrackId,
+                                isPlaying = isPlaying,
+                                onCardClick = onCardClick,
+                                onPlayCard = onPlayCard,
                                 onMoreClick = { onSectionMoreClick("Mixed for you", mixedFiltered, null, null) },
                             )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            mixedFiltered.forEach { mix ->
-                                val isMixPlaying = isPlaying && mix.videoId != null && mix.videoId == currentPlayingTrackId
-                                MixedForYouRow(
-                                    item = mix,
-                                    isPlaying = isMixPlaying,
-                                    onRowClick = { onCardClick(mix) },
-                                    onPlayClick = { onPlayCard(mix, mixedFiltered) },
+                        } else {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                OneUiSectionHeader(
+                                    title = "Mixed for you",
+                                    onMoreClick = { onSectionMoreClick("Mixed for you", mixedFiltered, null, null) },
                                 )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                mixedFiltered.take(HomeRowLayout.MAX_VERTICAL_ITEMS).forEach { mix ->
+                                    val isMixPlaying = isPlaying && mix.videoId != null && mix.videoId == currentPlayingTrackId
+                                    MixedForYouRow(
+                                        item = mix,
+                                        isPlaying = isMixPlaying,
+                                        onRowClick = { onCardClick(mix) },
+                                        onPlayClick = { onPlayCard(mix, mixedFiltered) },
+                                    )
+                                }
                             }
                         }
                     }
@@ -350,8 +366,10 @@ fun HomeScreen(
                         if (section != null) {
                             item(key = "row_${row.key}") {
                                 if (index > 0) Spacer(modifier = Modifier.height(20.dp))
-                                when (section.style) {
-                                    HomeShelfStyle.COMPACT_GRID -> CompactTrackGridShelf(
+                                when {
+                                    section.style == HomeShelfStyle.COMPACT_GRID ||
+                                        (section.style == HomeShelfStyle.VERTICAL_LIST &&
+                                            HomeRowLayout.shouldUseCompactGrid(section.items.size)) -> CompactTrackGridShelf(
                                         title = section.title,
                                         items = section.items,
                                         currentPlayingTrackId = currentPlayingTrackId,
@@ -367,7 +385,7 @@ fun HomeScreen(
                                             )
                                         },
                                     )
-                                    HomeShelfStyle.VERTICAL_LIST -> Column(modifier = Modifier.fillMaxWidth()) {
+                                    section.style == HomeShelfStyle.VERTICAL_LIST -> Column(modifier = Modifier.fillMaxWidth()) {
                                         OneUiSectionHeader(
                                             title = section.title,
                                             onMoreClick = {
@@ -379,7 +397,7 @@ fun HomeScreen(
                                                 )
                                             },
                                         )
-                                        section.items.forEach { card ->
+                                        section.items.take(HomeRowLayout.MAX_VERTICAL_ITEMS).forEach { card ->
                                             val isRowPlaying = isPlaying && card.videoId != null && card.videoId == currentPlayingTrackId
                                             MixedForYouRow(
                                                 item = card,
@@ -389,7 +407,7 @@ fun HomeScreen(
                                             )
                                         }
                                     }
-                                    HomeShelfStyle.CAROUSEL -> ExtraHomeShelf(
+                                    else -> ExtraHomeShelf(
                                         section = section,
                                         currentPlayingTrackId = currentPlayingTrackId,
                                         isPlaying = isPlaying,
@@ -442,7 +460,7 @@ private fun CompactTrackGridShelf(
     onMoreClick: () -> Unit,
 ) {
     val colors = OneUiTheme.colors
-    val columns = remember(items) { items.chunked(4) }
+    val columns = remember(items) { HomeRowLayout.compactGridColumns(items) }
 
     Column(modifier = Modifier.fillMaxWidth()) {
         OneUiSectionHeader(
@@ -452,14 +470,14 @@ private fun CompactTrackGridShelf(
         Spacer(modifier = Modifier.height(4.dp))
         LazyRow(
             contentPadding = PaddingValues(horizontal = OneUiSpacing.ScreenHorizontal),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             itemsIndexed(
                 items = columns,
                 key = { colIdx, col -> "${title}_col_${colIdx}_${col.firstOrNull()?.id.orEmpty()}" },
             ) { _, columnItems ->
                 Column(
-                    modifier = Modifier.width(304.dp),
+                    modifier = Modifier.width(292.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     columnItems.forEach { card ->
@@ -656,7 +674,8 @@ private fun ExtraHomeShelf(
             contentPadding = PaddingValues(horizontal = OneUiSpacing.ScreenHorizontal),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            itemsIndexed(section.items, key = { idx, card -> "${section.title}_${idx}_${card.id}" }) { _, card ->
+            val visibleItems = HomeRowLayout.horizontalRowItems(section.items)
+            itemsIndexed(visibleItems, key = { idx, card -> "${section.title}_${idx}_${card.id}" }) { _, card ->
                 val isCardPlaying = isPlaying && card.videoId != null && card.videoId == currentPlayingTrackId
                 ListenAgainCard(
                     item = card,

@@ -164,17 +164,6 @@ object SampleCatalog {
         ),
     )
 
-    val defaultMiniPlayerTrack: Track = Track(
-        id = "sample_now_playing",
-        title = "Value (feat. Alessa...",
-        artist = "Thimlife",
-        album = "Value",
-        thumbnailUrl = null,
-        durationSeconds = 214,
-        qualityLabel = "Dolby Atmos",
-        isDolbyAtmos = true,
-    )
-
     fun defaultHomeFeed(): HomeFeedData = HomeFeedData(
         banners = defaultBanners,
         chips = defaultChips,

@@ -1,15 +1,24 @@
 package com.noah060315.oneuimusic.ui.screens
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -29,7 +38,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -41,7 +52,6 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.ThumbDown
-import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -59,16 +69,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.platform.testTag
 import com.noah060315.oneuimusic.data.model.MediaCardItem
 import com.noah060315.oneuimusic.data.model.RepeatMode
 import com.noah060315.oneuimusic.data.model.Track
@@ -76,6 +90,7 @@ import com.noah060315.oneuimusic.data.model.formatDurationMillis
 import com.noah060315.oneuimusic.player.PlayerUiState
 import com.noah060315.oneuimusic.ui.components.ArtworkCard
 import com.noah060315.oneuimusic.ui.components.DolbyDoubleDEmblem
+import com.noah060315.oneuimusic.ui.components.NativeBlurredCoverBackdrop
 import com.noah060315.oneuimusic.ui.components.OneUiGroupedCard
 import com.noah060315.oneuimusic.ui.components.OneUiInsetDivider
 import com.noah060315.oneuimusic.ui.components.oneUiRecoilClickable
@@ -83,6 +98,14 @@ import com.noah060315.oneuimusic.ui.theme.OneUiMotion
 import com.noah060315.oneuimusic.ui.theme.OneUiShapes
 import com.noah060315.oneuimusic.ui.theme.OneUiSpacing
 import com.noah060315.oneuimusic.ui.theme.OneUiTheme
+import kotlin.math.abs
+
+object NowPlayingMetrics {
+    val ArtworkSize = 296.dp
+    val ArtworkCorner = 22.dp
+    val ArtworkShape = RoundedCornerShape(ArtworkCorner)
+    const val PausedArtworkScale = 0.78f
+}
 
 private enum class NowPlayingTab(val label: String) {
     PLAYER("Player"),
@@ -110,14 +133,38 @@ fun NowPlayingSheet(
     onCreatePlaylistWithTrack: (String, Track) -> Unit = { _, _ -> },
     onSelectQueueTrack: (Track) -> Unit,
     modifier: Modifier = Modifier,
+    showBackdrop: Boolean = true,
+    showArtwork: Boolean = true,
+    contentAlpha: Float = 1f,
+    onArtworkSlotPositioned: ((LayoutCoordinates) -> Unit)? = null,
+    onOverlayArtworkHiddenChanged: ((Boolean) -> Unit)? = null,
+    openToQueue: Boolean = false,
+    onOpenToQueueConsumed: (() -> Unit)? = null,
+    onDragDeltaY: ((Float) -> Unit)? = null,
+    onDragEnd: ((Float) -> Unit)? = null,
 ) {
     val colors = OneUiTheme.colors
-    var selectedTab by remember { mutableStateOf(NowPlayingTab.PLAYER) }
+    var selectedTab by remember {
+        mutableStateOf(if (openToQueue) NowPlayingTab.QUEUE else NowPlayingTab.PLAYER)
+    }
     var showPlaylistPicker by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
 
+    val activeTrack = playerState.currentTrack ?: return
+    var showInlineLyrics by remember(activeTrack.id) { mutableStateOf(false) }
+
+    LaunchedEffect(openToQueue) {
+        if (openToQueue) {
+            selectedTab = NowPlayingTab.QUEUE
+            onOpenToQueueConsumed?.invoke()
+        }
+    }
+
+    LaunchedEffect(selectedTab, showInlineLyrics) {
+        onOverlayArtworkHiddenChanged?.invoke(selectedTab != NowPlayingTab.PLAYER || showInlineLyrics)
+    }
     if (showPlaylistPicker) {
-        val currentTrack = playerState.currentTrack
+        val currentTrack = activeTrack
         val selectablePlaylists = playlists.filter {
             val pid = it.playlistId ?: it.browseId?.removePrefix("VL")
             !pid.isNullOrBlank() && pid != "LM"
@@ -240,39 +287,60 @@ fun NowPlayingSheet(
     }
 
     Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = if (colors.isDark) {
-                        listOf(
-                            Color(0xFF1F1C3A),
-                            Color(0xFF0E0E14),
-                            Color(0xFF010102),
-                        )
-                    } else {
-                        listOf(
-                            Color(0xFFE7E8F8),
-                            colors.background,
-                            colors.background,
-                        )
-                    },
-                ),
-            )
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+        modifier = modifier.fillMaxSize(),
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // Top bar with collapse chevron & One UI RoundedTabLayout-style segmented toggle
+        if (showBackdrop) {
+            NativeBlurredCoverBackdrop(
+                imageUrl = activeTrack.thumbnailUrl,
+                title = activeTrack.title,
+                blurRadius = 56.dp,
+                scrimAlpha = 0.56f,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+        ) {
+            // Top bar with drag-to-collapse gesture, collapse chevron & One UI segmented toggle
+            val dragModifier = if (onDragDeltaY != null || onDragEnd != null) {
+                Modifier.pointerInput(Unit) {
+                    val velocityTracker = VelocityTracker()
+                    detectVerticalDragGestures(
+                        onDragStart = { velocityTracker.resetTracking() },
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            onDragDeltaY?.invoke(dragAmount)
+                        },
+                        onDragEnd = {
+                            val vy = velocityTracker.calculateVelocity().y
+                            onDragEnd?.invoke(vy)
+                        },
+                        onDragCancel = {
+                            onDragEnd?.invoke(0f)
+                        },
+                    )
+                }
+            } else {
+                Modifier
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .graphicsLayer { alpha = contentAlpha }
+                    .then(dragModifier)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(48.dp)
+                        .testTag("now_playing_collapse")
                         .oneUiRecoilClickable(
                             scaleDown = OneUiMotion.RecoilButtonScale,
                             shape = OneUiShapes.Pill,
@@ -295,7 +363,7 @@ fun NowPlayingSheet(
                     modifier = Modifier
                         .height(38.dp)
                         .clip(OneUiShapes.Pill)
-                        .background(colors.surfacePill.copy(alpha = 0.85f))
+                        .background(colors.surfacePill.copy(alpha = 0.72f))
                         .padding(3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -328,14 +396,14 @@ fun NowPlayingSheet(
                 }
 
                 Spacer(modifier = Modifier.weight(1f))
-                Spacer(modifier = Modifier.width(42.dp))
+                Spacer(modifier = Modifier.width(48.dp))
             }
 
             // Tab content
             AnimatedContent(
                 targetState = selectedTab,
                 transitionSpec = {
-                    fadeIn(tween(220, easing = OneUiMotion.SineInOut80)) togetherWith
+                    fadeIn(tween(240, easing = OneUiMotion.SineInOut80)) togetherWith
                         fadeOut(tween(180, easing = OneUiMotion.SineInOut80))
                 },
                 label = "nowPlayingTab",
@@ -346,7 +414,12 @@ fun NowPlayingSheet(
                         playerState = playerState,
                         isLiked = isLiked,
                         isDisliked = isDisliked,
-                        showAddToPlaylist = isSignedIn && !playerState.isPreviewTrack,
+                        showAddToPlaylist = isSignedIn,
+                        showArtwork = showArtwork,
+                        showInlineLyrics = showInlineLyrics,
+                        contentAlpha = contentAlpha,
+                        onToggleInlineLyrics = { showInlineLyrics = !showInlineLyrics },
+                        onArtworkSlotPositioned = onArtworkSlotPositioned,
                         onTogglePlayPause = onTogglePlayPause,
                         onSkipNext = onSkipNext,
                         onSkipPrevious = onSkipPrevious,
@@ -360,10 +433,13 @@ fun NowPlayingSheet(
                     NowPlayingTab.LYRICS -> LyricsPane(
                         playerState = playerState,
                         onSeekTo = onSeekTo,
+                        compactInline = false,
+                        modifier = Modifier.graphicsLayer { alpha = contentAlpha },
                     )
                     NowPlayingTab.QUEUE -> QueuePane(
                         playerState = playerState,
                         onSelectQueueTrack = onSelectQueueTrack,
+                        modifier = Modifier.graphicsLayer { alpha = contentAlpha },
                     )
                 }
             }
@@ -377,6 +453,11 @@ private fun PlayerControlPane(
     isLiked: Boolean,
     isDisliked: Boolean,
     showAddToPlaylist: Boolean,
+    showArtwork: Boolean,
+    showInlineLyrics: Boolean,
+    contentAlpha: Float,
+    onToggleInlineLyrics: () -> Unit,
+    onArtworkSlotPositioned: ((LayoutCoordinates) -> Unit)?,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
@@ -387,14 +468,28 @@ private fun PlayerControlPane(
     onToggleDislike: () -> Unit,
     onOpenPlaylistPicker: () -> Unit,
 ) {
+    val currentTrack = playerState.currentTrack ?: return
     val colors = OneUiTheme.colors
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
 
+    val hasSyncedLyrics = playerState.lyrics.syncedLines.isNotEmpty()
+    val hasAnyLyrics = hasSyncedLyrics || !playerState.lyrics.plainText.isNullOrBlank()
+
+    // Signature Samsung Music play/pause artwork bounce (0.78 paused -> 1.0 playing)
     val artworkScale by animateFloatAsState(
-        targetValue = if (playerState.isPlaying) 1f else 0.91f,
-        animationSpec = tween(durationMillis = 380, easing = OneUiMotion.SineInOut90),
+        targetValue = when {
+            showInlineLyrics -> 0.92f
+            playerState.isPlaying -> 1f
+            else -> NowPlayingMetrics.PausedArtworkScale
+        },
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = 240f),
         label = "artworkScale",
+    )
+    val artworkAlpha by animateFloatAsState(
+        targetValue = if (showInlineLyrics) 0.18f else 1f,
+        animationSpec = tween(durationMillis = 280, easing = OneUiMotion.SineInOut80),
+        label = "artworkDimAlpha",
     )
 
     Column(
@@ -403,34 +498,130 @@ private fun PlayerControlPane(
             .padding(horizontal = 26.dp, vertical = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Spacer(modifier = Modifier.weight(0.8f))
+        Spacer(modifier = Modifier.weight(0.6f))
 
-        // Large rounded cover art scaling gently with play/pause state
-        ArtworkCard(
-            imageUrl = playerState.currentTrack.thumbnailUrl,
-            title = playerState.currentTrack.title,
-            size = 296.dp,
-            shape = RoundedCornerShape(26.dp),
-            badgeLabel = "VALUE".takeIf { playerState.isPreviewTrack },
-            accentStart = 0xFF566B30L.takeIf { playerState.isPreviewTrack },
-            accentEnd = 0xFF1D2414L.takeIf { playerState.isPreviewTrack },
-            labelSize = 24.sp,
-            modifier = Modifier.graphicsLayer {
-                scaleX = artworkScale
-                scaleY = artworkScale
-            },
-        )
+        // Artwork & inline synced lyrics crossfade stage
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(318.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            val targetArtworkSize = minOf(maxWidth, NowPlayingMetrics.ArtworkSize)
 
-        Spacer(modifier = Modifier.weight(1f))
+            // Invisible/positioned anchor box reporting exact unscaled slot coordinates for morph
+            Box(
+                modifier = Modifier
+                    .size(targetArtworkSize)
+                    .onGloballyPositioned { coords -> onArtworkSlotPositioned?.invoke(coords) },
+                contentAlignment = Alignment.Center,
+            ) {
+                ArtworkCard(
+                    imageUrl = currentTrack.thumbnailUrl,
+                    title = currentTrack.title,
+                    size = targetArtworkSize,
+                    shape = NowPlayingMetrics.ArtworkShape,
+                    labelSize = 24.sp,
+                    modifier = Modifier
+                        .alpha(if (showArtwork || showInlineLyrics) 1f else 0f)
+                        .graphicsLayer {
+                            scaleX = artworkScale
+                            scaleY = artworkScale
+                            alpha = artworkAlpha
+                        }
+                        .clip(NowPlayingMetrics.ArtworkShape)
+                        .testTag("now_playing_artwork")
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onToggleInlineLyrics,
+                        ),
+                )
+            }
+
+            // "Synced lyrics" badge tucked softly under the cover edge when paused/playing
+            androidx.compose.animation.AnimatedVisibility(
+                visible = hasSyncedLyrics && !showInlineLyrics && showArtwork,
+                enter = fadeIn(tween(220)),
+                exit = fadeOut(tween(140)),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 10.dp, bottom = 0.dp)
+                    .graphicsLayer { alpha = contentAlpha },
+            ) {
+                Text(
+                    text = "Synced lyrics",
+                    color = colors.onSurfaceHigh.copy(alpha = 0.84f),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(OneUiShapes.Pill)
+                        .clickable { onToggleInlineLyrics() }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+
+            // Crossfaded inline centered synced lyrics directly over the dimmed cover art
+            AnimatedContent(
+                targetState = showInlineLyrics,
+                transitionSpec = {
+                    (fadeIn(tween(260, easing = OneUiMotion.SineInOut80)) +
+                        scaleIn(tween(260), initialScale = 0.94f)) togetherWith
+                        (fadeOut(tween(200, easing = OneUiMotion.SineInOut80)) +
+                            scaleOut(tween(200), targetScale = 0.96f))
+                },
+                label = "inlineLyricsCrossfade",
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = contentAlpha },
+            ) { showingLyrics ->
+                if (showingLyrics) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        LyricsPane(
+                            playerState = playerState,
+                            onSeekTo = onSeekTo,
+                            compactInline = true,
+                            onBackgroundTap = onToggleInlineLyrics,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        if (hasAnyLyrics) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(48.dp)
+                                    .testTag("now_playing_close_inline_lyrics")
+                                    .oneUiRecoilClickable(
+                                        scaleDown = OneUiMotion.RecoilButtonScale,
+                                        shape = CircleShape,
+                                        onClick = onToggleInlineLyrics,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Album,
+                                    contentDescription = "Show album cover",
+                                    tint = colors.onSurfaceHigh.copy(alpha = 0.82f),
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.weight(0.9f))
 
         // Track Title + Artist + Like Button
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer { alpha = contentAlpha },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = playerState.currentTrack.title,
+                    text = currentTrack.title,
                     color = colors.onSurfaceHighest,
                     fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
@@ -439,7 +630,7 @@ private fun PlayerControlPane(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = playerState.currentTrack.artist,
+                    text = currentTrack.artist,
                     color = colors.onSurfaceLow,
                     fontSize = 15.5.sp,
                     maxLines = 1,
@@ -511,14 +702,15 @@ private fun PlayerControlPane(
         Row(
             modifier = Modifier
                 .align(Alignment.Start)
+                .graphicsLayer { alpha = contentAlpha }
                 .clip(OneUiShapes.Pill)
-                .background(colors.surfacePill.copy(alpha = 0.75f))
+                .background(colors.surfacePill.copy(alpha = 0.72f))
                 .border(0.6.dp, colors.artRimStroke, OneUiShapes.Pill)
                 .padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (playerState.audioFormatBadge.contains("Dolby", ignoreCase = true) ||
-                playerState.currentTrack.isDolbyAtmos
+                currentTrack.isDolbyAtmos
             ) {
                 DolbyDoubleDEmblem(
                     color = colors.onSurfaceHigh,
@@ -553,11 +745,15 @@ private fun PlayerControlPane(
                 activeTrackColor = colors.primary,
                 inactiveTrackColor = colors.onSurfaceHighest.copy(alpha = 0.16f),
             ),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer { alpha = contentAlpha },
         )
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer { alpha = contentAlpha },
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             val displayPos = if (isDragging) (dragFraction * playerState.durationMs).toLong() else playerState.positionMs
@@ -577,13 +773,15 @@ private fun PlayerControlPane(
 
         // Playback Controls Row
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer { alpha = contentAlpha },
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
-                    .size(46.dp)
+                    .size(48.dp)
                     .oneUiRecoilClickable(
                         scaleDown = OneUiMotion.RecoilButtonScale,
                         shape = CircleShape,
@@ -664,7 +862,7 @@ private fun PlayerControlPane(
 
             Box(
                 modifier = Modifier
-                    .size(46.dp)
+                    .size(48.dp)
                     .oneUiRecoilClickable(
                         scaleDown = OneUiMotion.RecoilButtonScale,
                         shape = CircleShape,
@@ -693,14 +891,31 @@ private fun PlayerControlPane(
 private fun LyricsPane(
     playerState: PlayerUiState,
     onSeekTo: (Long) -> Unit,
+    compactInline: Boolean,
+    modifier: Modifier = Modifier,
+    onBackgroundTap: (() -> Unit)? = null,
 ) {
     val colors = OneUiTheme.colors
     val lyrics = playerState.lyrics
+    val bgClickModifier = if (onBackgroundTap != null) {
+        Modifier.clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            onClick = onBackgroundTap,
+        )
+    } else {
+        Modifier
+    }
 
     when {
         lyrics.isLoading -> {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = colors.primary)
+            Box(
+                modifier = modifier
+                    .fillMaxSize()
+                    .then(bgClickModifier),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(color = colors.primaryHigh)
             }
         }
         lyrics.syncedLines.isNotEmpty() -> {
@@ -708,64 +923,112 @@ private fun LyricsPane(
                 .coerceAtLeast(0)
             val listState = rememberLazyListState()
 
-            LaunchedEffect(activeIndex) {
-                listState.animateScrollToItem((activeIndex - 2).coerceAtLeast(0))
+            LaunchedEffect(activeIndex, compactInline) {
+                val leadItems = if (compactInline) 2 else 3
+                listState.animateScrollToItem((activeIndex - leadItems).coerceAtLeast(0))
             }
 
             LazyColumn(
                 state = listState,
-                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    horizontal = if (compactInline) 10.dp else 24.dp,
+                    vertical = if (compactInline) 48.dp else 72.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(if (compactInline) 12.dp else 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = modifier
+                    .fillMaxSize()
+                    .then(bgClickModifier),
             ) {
                 itemsIndexed(lyrics.syncedLines) { idx, line ->
                     val active = idx == activeIndex
+                    val dist = abs(idx - activeIndex)
+                    val targetColor = if (active) {
+                        colors.primaryHigh
+                    } else {
+                        val alpha = when (dist) {
+                            1 -> 0.85f
+                            2 -> 0.65f
+                            3 -> 0.48f
+                            else -> 0.36f
+                        }
+                        colors.onSurfaceHighest.copy(alpha = alpha)
+                    }
+                    val animatedColor by animateColorAsState(
+                        targetValue = targetColor,
+                        animationSpec = tween(durationMillis = 220),
+                        label = "lyricColor",
+                    )
+                    val animatedScale by animateFloatAsState(
+                        targetValue = if (active) 1.03f else 1f,
+                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 280f),
+                        label = "lyricScale",
+                    )
                     Text(
                         text = line.text,
-                        color = if (active) colors.onSurfaceHighest else colors.onSurfaceLowest.copy(alpha = 0.55f),
-                        fontSize = if (active) 24.sp else 19.sp,
+                        color = animatedColor,
+                        fontSize = when {
+                            active && compactInline -> 19.sp
+                            active -> 21.sp
+                            compactInline -> 16.sp
+                            else -> 17.5.sp
+                        },
                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                        lineHeight = if (active) 31.sp else 25.sp,
+                        lineHeight = when {
+                            active && compactInline -> 25.sp
+                            active -> 28.sp
+                            compactInline -> 22.sp
+                            else -> 24.sp
+                        },
+                        textAlign = TextAlign.Center,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .graphicsLayer {
+                                scaleX = animatedScale
+                                scaleY = animatedScale
+                            }
                             .oneUiRecoilClickable(
                                 scaleDown = OneUiMotion.RecoilListScale,
                                 shape = OneUiShapes.MiniThumb,
                                 onClick = { onSeekTo(line.startMillis) },
                             )
-                            .padding(vertical = 4.dp),
+                            .padding(vertical = 3.dp, horizontal = 6.dp),
                     )
                 }
             }
         }
         !lyrics.plainText.isNullOrBlank() -> {
             LazyColumn(
-                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 28.dp),
-                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    horizontal = if (compactInline) 12.dp else 24.dp,
+                    vertical = if (compactInline) 32.dp else 36.dp,
+                ),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = modifier
+                    .fillMaxSize()
+                    .then(bgClickModifier),
             ) {
                 item {
                     Text(
                         text = lyrics.plainText,
-                        color = colors.onSurfaceHigh,
-                        fontSize = 18.sp,
-                        lineHeight = 29.sp,
+                        color = colors.onSurfaceHigh.copy(alpha = 0.9f),
+                        fontSize = if (compactInline) 16.sp else 17.5.sp,
+                        lineHeight = if (compactInline) 24.sp else 28.sp,
+                        textAlign = TextAlign.Center,
                     )
                 }
             }
         }
         else -> {
             Box(
-                modifier = Modifier
+                modifier = modifier
                     .fillMaxSize()
+                    .then(bgClickModifier)
                     .padding(32.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = if (playerState.isPreviewTrack) {
-                        "Play any track to load live synced lyrics from YouTube Music."
-                    } else {
-                        "No lyrics available for this track."
-                    },
+                    text = "No lyrics available for this track.",
                     color = colors.onSurfaceLowest,
                     fontSize = 15.5.sp,
                     textAlign = TextAlign.Center,
@@ -779,11 +1042,12 @@ private fun LyricsPane(
 private fun QueuePane(
     playerState: PlayerUiState,
     onSelectQueueTrack: (Track) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = OneUiTheme.colors
     if (playerState.queue.isEmpty()) {
         Box(
-            modifier = Modifier
+            modifier = modifier
                 .fillMaxSize()
                 .padding(32.dp),
             contentAlignment = Alignment.Center,
@@ -803,7 +1067,7 @@ private fun QueuePane(
             horizontal = OneUiSpacing.ScreenHorizontal,
             vertical = 16.dp,
         ),
-        modifier = Modifier.fillMaxSize(),
+        modifier = modifier.fillMaxSize(),
     ) {
         item(key = "queue_card") {
             OneUiGroupedCard {
