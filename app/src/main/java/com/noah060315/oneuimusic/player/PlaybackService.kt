@@ -4,9 +4,13 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -23,8 +27,13 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import com.metrolist.innertubex.extraction.PlayableStream
 import com.noah060315.oneuimusic.MainActivity
 import com.noah060315.oneuimusic.SamsungMusicApplication
@@ -40,13 +49,33 @@ object PlaybackEngineBridge {
     var exoPlayer: ExoPlayer? = null
         internal set
 
+    @Volatile
+    var hasActiveTrack: Boolean = false
+
+    @Volatile
+    var isCurrentTrackLiked: Boolean = false
+
     var onPlayerAttached: ((ExoPlayer) -> Unit)? = null
     var onSkipNextRequested: (() -> Unit)? = null
     var onSkipPreviousRequested: (() -> Unit)? = null
+    var onToggleLikeRequested: (() -> Unit)? = null
+    var onLikeStateChanged: ((Boolean) -> Unit)? = null
+    var onActiveTrackChanged: ((Boolean) -> Unit)? = null
+    var onServiceStopping: (() -> Unit)? = null
     var onPlaybackEnded: (() -> Unit)? = null
     var onPlaybackError: ((PlaybackException) -> Unit)? = null
     var onIsPlayingChanged: ((Boolean) -> Unit)? = null
     var onBufferingChanged: ((Boolean) -> Unit)? = null
+
+    fun updateActiveTrack(hasTrack: Boolean) {
+        hasActiveTrack = hasTrack
+        onActiveTrackChanged?.invoke(hasTrack)
+    }
+
+    fun updateLikedState(liked: Boolean) {
+        isCurrentTrackLiked = liked
+        onLikeStateChanged?.invoke(liked)
+    }
 
     @OptIn(UnstableApi::class)
     fun playLocal(
@@ -135,10 +164,92 @@ object PlaybackEngineBridge {
     }
 }
 
+/**
+ * Exposes Previous and Next transport commands in the system MediaSession notification even when
+ * ExoPlayer itself holds only the single currently streaming MediaItem.
+ */
+@OptIn(UnstableApi::class)
+private class QueueAwareForwardingPlayer(player: ExoPlayer) : ForwardingPlayer(player) {
+    private val wrappedListeners = HashMap<Player.Listener, Player.Listener>()
+
+    private fun hasTrack(): Boolean =
+        PlaybackEngineBridge.hasActiveTrack || super.getMediaItemCount() > 0
+
+    override fun addListener(listener: Player.Listener) {
+        val wrapper = wrappedListeners.getOrPut(listener) {
+            object : Player.Listener by listener {
+                override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
+                    listener.onAvailableCommandsChanged(this@QueueAwareForwardingPlayer.availableCommands)
+                }
+            }
+        }
+        super.addListener(wrapper)
+    }
+
+    override fun removeListener(listener: Player.Listener) {
+        val wrapper = wrappedListeners.remove(listener) ?: listener
+        super.removeListener(wrapper)
+    }
+
+    fun notifyAvailableCommandsChanged() {
+        val commands = availableCommands
+        wrappedListeners.keys.toList().forEach { it.onAvailableCommandsChanged(commands) }
+    }
+
+    override fun getAvailableCommands(): Player.Commands {
+        val base = super.getAvailableCommands()
+        return if (hasTrack()) {
+            base.buildUpon()
+                .addAll(
+                    Player.COMMAND_SEEK_TO_PREVIOUS,
+                    Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                    Player.COMMAND_SEEK_TO_NEXT,
+                    Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                )
+                .build()
+        } else {
+            base
+        }
+    }
+
+    override fun isCommandAvailable(command: Int): Boolean {
+        if (hasTrack() &&
+            (command == Player.COMMAND_SEEK_TO_PREVIOUS ||
+                command == Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM ||
+                command == Player.COMMAND_SEEK_TO_NEXT ||
+                command == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+        ) {
+            return true
+        }
+        return super.isCommandAvailable(command)
+    }
+
+    override fun hasNextMediaItem(): Boolean = hasTrack()
+
+    override fun hasPreviousMediaItem(): Boolean = hasTrack()
+
+    override fun seekToNext() {
+        PlaybackEngineBridge.onSkipNextRequested?.invoke()
+    }
+
+    override fun seekToNextMediaItem() {
+        PlaybackEngineBridge.onSkipNextRequested?.invoke()
+    }
+
+    override fun seekToPrevious() {
+        PlaybackEngineBridge.onSkipPreviousRequested?.invoke()
+    }
+
+    override fun seekToPreviousMediaItem() {
+        PlaybackEngineBridge.onSkipPreviousRequested?.invoke()
+    }
+}
+
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -156,6 +267,54 @@ class PlaybackService : MediaSessionService() {
             PlaybackEngineBridge.onPlaybackError?.invoke(error)
         }
     }
+
+    private val sessionCallback = object : MediaSession.Callback {
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): MediaSession.ConnectionResult {
+            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
+                .buildUpon()
+                .add(TOGGLE_LIKE_COMMAND)
+                .build()
+            val playerCommands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
+                .buildUpon()
+                .addAll(
+                    Player.COMMAND_SEEK_TO_PREVIOUS,
+                    Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                    Player.COMMAND_SEEK_TO_NEXT,
+                    Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                )
+                .build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder()
+                .setAvailableSessionCommands(sessionCommands)
+                .setAvailablePlayerCommands(playerCommands)
+                .setMediaButtonPreferences(listOf(buildLikeButton(PlaybackEngineBridge.isCurrentTrackLiked)))
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle,
+        ): ListenableFuture<SessionResult> {
+            if (customCommand.customAction == ACTION_TOGGLE_LIKE) {
+                PlaybackEngineBridge.onToggleLikeRequested?.invoke()
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+            return super.onCustomCommand(session, controller, customCommand, args)
+        }
+    }
+
+    private fun buildLikeButton(isLiked: Boolean): CommandButton =
+        CommandButton.Builder(
+            if (isLiked) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED,
+        )
+            .setDisplayName(if (isLiked) "Unlike" else "Like")
+            .setSessionCommand(TOGGLE_LIKE_COMMAND)
+            .setSlots(CommandButton.SLOT_FORWARD_SECONDARY, CommandButton.SLOT_OVERFLOW)
+            .build()
 
     override fun onCreate() {
         super.onCreate()
@@ -204,6 +363,8 @@ class PlaybackService : MediaSessionService() {
                 addListener(playerListener)
             }
 
+        val forwardingPlayer = QueueAwareForwardingPlayer(player)
+
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -214,9 +375,22 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
-        mediaSession = MediaSession.Builder(this, player)
+        mediaSession = MediaSession.Builder(this, forwardingPlayer)
             .setSessionActivity(sessionActivity)
+            .setMediaButtonPreferences(listOf(buildLikeButton(PlaybackEngineBridge.isCurrentTrackLiked)))
+            .setCallback(sessionCallback)
             .build()
+
+        PlaybackEngineBridge.onLikeStateChanged = { liked ->
+            mainHandler.post {
+                mediaSession?.setMediaButtonPreferences(listOf(buildLikeButton(liked)))
+            }
+        }
+        PlaybackEngineBridge.onActiveTrackChanged = {
+            mainHandler.post {
+                forwardingPlayer.notifyAvailableCommandsChanged()
+            }
+        }
 
         PlaybackEngineBridge.exoPlayer = player
         PlaybackEngineBridge.onPlayerAttached?.invoke(player)
@@ -232,11 +406,15 @@ class PlaybackService : MediaSessionService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = mediaSession?.player
         if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
+            PlaybackEngineBridge.onServiceStopping?.invoke()
             stopSelf()
         }
     }
 
     override fun onDestroy() {
+        PlaybackEngineBridge.onServiceStopping?.invoke()
+        PlaybackEngineBridge.onLikeStateChanged = null
+        PlaybackEngineBridge.onActiveTrackChanged = null
         PlaybackEngineBridge.exoPlayer?.removeListener(playerListener)
         PlaybackEngineBridge.exoPlayer = null
         mediaSession?.run {
@@ -245,5 +423,10 @@ class PlaybackService : MediaSessionService() {
         }
         mediaSession = null
         super.onDestroy()
+    }
+
+    private companion object {
+        const val ACTION_TOGGLE_LIKE = "com.noah060315.oneuimusic.ACTION_TOGGLE_LIKE"
+        val TOGGLE_LIKE_COMMAND = SessionCommand(ACTION_TOGGLE_LIKE, Bundle.EMPTY)
     }
 }

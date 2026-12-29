@@ -1,5 +1,7 @@
 package com.noah060315.oneuimusic.data
 
+import java.util.Locale
+
 /**
  * Pure helper detecting YouTube Music Premium membership from InnerTube responses
  * and authenticated stream format signals.
@@ -14,14 +16,19 @@ object PremiumAccountDetector {
         "try it free",
         "music_premium_upsell",
         "unlimited_upsell",
-        "\"iconType\":\"MUSIC_PREMIUM_UPSELL\"",
+        "\"icontype\":\"music_premium_upsell\"",
     )
 
     private val activePremiumIndicators = listOf(
-        "\"iconType\":\"YOUTUBE_MUSIC_PREMIUM\"",
-        "\"iconType\":\"MUSIC_PREMIUM_LOGO\"",
-        "\"iconType\":\"PREMIUM_BADGE\"",
-        "\"iconType\":\"YOUTUBE_MUSIC_PREMIUM_LOGO\"",
+        "\"icontype\":\"youtube_music_premium\"",
+        "\"icontype\":\"music_premium_logo\"",
+        "\"icontype\":\"premium_badge\"",
+        "\"icontype\":\"youtube_music_premium_logo\"",
+        "\"icontype\":\"youtube_premium_logo\"",
+        "\"icontype\":\"youtube_music_premium_badge\"",
+        "\"tooltip\":\"youtube music premium\"",
+        "\"label\":\"youtube music premium\"",
+        "paid memberships",
         "your premium benefits",
         "music premium member",
         "manage your membership",
@@ -34,13 +41,13 @@ object PremiumAccountDetector {
      * signals exist, or `null` when inconclusive.
      */
     fun detectFromAccountMenuJson(rawJson: String?): Boolean? {
-        val text = rawJson?.lowercase().orEmpty()
+        val text = rawJson?.lowercase(Locale.ROOT).orEmpty()
         if (text.isBlank()) return null
-        val compact = text.replace(" ", "")
-        if (nonPremiumIndicators.any { text.contains(it) || compact.contains(it.replace(" ", "")) }) {
+        val compact = text.filterNot(Char::isWhitespace)
+        if (nonPremiumIndicators.any { text.contains(it) || compact.contains(it.filterNot(Char::isWhitespace)) }) {
             return false
         }
-        if (activePremiumIndicators.any { text.contains(it) || compact.contains(it.replace(" ", "")) }) {
+        if (activePremiumIndicators.any { text.contains(it) || compact.contains(it.filterNot(Char::isWhitespace)) }) {
             return true
         }
         return null
@@ -48,15 +55,19 @@ object PremiumAccountDetector {
 
     /**
      * Checks raw `FEmusic_home` browse JSON for the language-independent `topbarLogoRenderer`
-     * iconType (`YOUTUBE_MUSIC_PREMIUM`) or Premium upsell banner text.
+     * iconType (`YOUTUBE_MUSIC_PREMIUM`), tooltip/label, or Premium upsell banner text.
      */
     fun detectFromHomeJson(rawJson: String?): Boolean? {
-        val text = rawJson?.lowercase().orEmpty()
+        val text = rawJson?.lowercase(Locale.ROOT).orEmpty()
         if (text.isBlank()) return null
-        val compact = text.replace(" ", "")
+        val compact = text.filterNot(Char::isWhitespace)
         if (compact.contains("\"icontype\":\"youtube_music_premium\"") ||
             compact.contains("\"icontype\":\"music_premium_logo\"") ||
-            compact.contains("\"icontype\":\"youtube_music_premium_logo\"")
+            compact.contains("\"icontype\":\"youtube_music_premium_logo\"") ||
+            compact.contains("\"icontype\":\"youtube_premium_logo\"") ||
+            compact.contains("\"icontype\":\"youtube_music_premium_badge\"") ||
+            compact.contains("\"tooltip\":\"youtubemusicpremium\"") ||
+            compact.contains("\"label\":\"youtubemusicpremium\"")
         ) {
             return true
         }

@@ -440,10 +440,12 @@ fun NowPlayingSheet(
             NativeBlurredCoverBackdrop(
                 imageUrl = activeTrack.thumbnailUrl,
                 title = activeTrack.title,
-                blurRadius = 62.dp,
+                blurRadius = 76.dp,
                 scrimAlpha = 0.48f,
                 bottomScrimExtra = -0.18f,
                 topScrimExtra = 0.36f,
+                fluidBottomProgress = 1f,
+                showFrostedTexture = true,
                 modifier = Modifier.fillMaxSize(),
             )
         }

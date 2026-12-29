@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBackIosNew
@@ -431,21 +432,56 @@ fun DetailScreen(
                     }
 
                     if (detail.tracks.isNotEmpty()) {
-                        item(key = "tracks_card") {
-                            OneUiGroupedCard {
-                                detail.tracks.forEachIndexed { idx, track ->
-                                    val isCurrent = track.id == currentPlayingTrackId
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .oneUiRecoilClickable(
-                                                scaleDown = OneUiMotion.RecoilListScale,
-                                                shape = RoundedCornerShape(0.dp),
-                                                onClick = { onTrackClick(track, detail.tracks) },
-                                            )
-                                            .padding(start = 16.dp, end = if (detail.isUserEditablePlaylist) 4.dp else 16.dp, top = 10.dp, bottom = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
+                        val showTrackArt = detail.kind != MediaKind.ALBUM
+                        val lastIdx = detail.tracks.lastIndex
+                        itemsIndexed(
+                            items = detail.tracks,
+                            key = { idx, track -> "${idx}_${track.id}" },
+                        ) { idx, track ->
+                            val isCurrent = track.id == currentPlayingTrackId
+                            val rowShape = when {
+                                detail.tracks.size == 1 -> OneUiShapes.SectionCard
+                                idx == 0 -> RoundedCornerShape(
+                                    topStart = OneUiShapes.SectionCardCorner,
+                                    topEnd = OneUiShapes.SectionCardCorner,
+                                )
+                                idx == lastIdx -> RoundedCornerShape(
+                                    bottomStart = OneUiShapes.SectionCardCorner,
+                                    bottomEnd = OneUiShapes.SectionCardCorner,
+                                )
+                                else -> RoundedCornerShape(0.dp)
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(colors.surface, shape = rowShape),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .oneUiRecoilClickable(
+                                            scaleDown = OneUiMotion.RecoilListScale,
+                                            shape = rowShape,
+                                            onClick = { onTrackClick(track, detail.tracks) },
+                                        )
+                                        .padding(
+                                            start = 16.dp,
+                                            end = if (detail.isUserEditablePlaylist) 4.dp else 16.dp,
+                                            top = 10.dp,
+                                            bottom = 10.dp,
+                                        ),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (showTrackArt) {
+                                        ArtworkCard(
+                                            imageUrl = track.thumbnailUrl,
+                                            title = track.title,
+                                            size = 48.dp,
+                                            shape = OneUiShapes.MiniThumb,
+                                            labelSize = 9.sp,
+                                        )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                    } else {
                                         Text(
                                             text = "${idx + 1}",
                                             color = if (isCurrent) colors.primaryHigh else colors.muted,
@@ -453,53 +489,53 @@ fun DetailScreen(
                                             fontWeight = FontWeight.Medium,
                                             modifier = Modifier.width(26.dp),
                                         )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = track.title,
-                                                color = if (isCurrent) colors.primaryHigh else colors.onSurfaceHighest,
-                                                fontSize = 15.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Spacer(modifier = Modifier.height(2.dp))
-                                            Text(
-                                                text = track.artist,
-                                                color = colors.onSurfaceLowest,
-                                                fontSize = 13.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.width(8.dp))
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = formatDurationSeconds(track.durationSeconds),
-                                            color = colors.muted,
-                                            fontSize = 13.sp,
+                                            text = track.title,
+                                            color = if (isCurrent) colors.primaryHigh else colors.onSurfaceHighest,
+                                            fontSize = 15.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
-                                        if (detail.isUserEditablePlaylist && !track.playlistSetVideoId.isNullOrBlank()) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(48.dp)
-                                                    .oneUiRecoilClickable(
-                                                        scaleDown = OneUiMotion.RecoilButtonScale,
-                                                        shape = OneUiShapes.Pill,
-                                                        onClick = { onRemoveTrack(track) },
-                                                    ),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.RemoveCircleOutline,
-                                                    contentDescription = "Remove ${track.title} from playlist",
-                                                    tint = colors.muted,
-                                                    modifier = Modifier.size(20.dp),
-                                                )
-                                            }
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = track.artist,
+                                            color = colors.onSurfaceLowest,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = formatDurationSeconds(track.durationSeconds),
+                                        color = colors.muted,
+                                        fontSize = 13.sp,
+                                    )
+                                    if (detail.isUserEditablePlaylist && !track.playlistSetVideoId.isNullOrBlank()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .oneUiRecoilClickable(
+                                                    scaleDown = OneUiMotion.RecoilButtonScale,
+                                                    shape = OneUiShapes.Pill,
+                                                    onClick = { onRemoveTrack(track) },
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.RemoveCircleOutline,
+                                                contentDescription = "Remove ${track.title} from playlist",
+                                                tint = colors.muted,
+                                                modifier = Modifier.size(20.dp),
+                                            )
                                         }
                                     }
-                                    if (idx < detail.tracks.lastIndex) {
-                                        OneUiInsetDivider(startInset = 42.dp)
-                                    }
+                                }
+                                if (idx < lastIdx) {
+                                    OneUiInsetDivider(startInset = if (showTrackArt) 76.dp else 42.dp)
                                 }
                             }
                         }

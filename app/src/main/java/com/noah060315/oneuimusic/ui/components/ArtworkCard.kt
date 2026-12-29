@@ -1,5 +1,6 @@
 package com.noah060315.oneuimusic.ui.components
 
+import android.content.Context
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -17,6 +19,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -24,9 +27,86 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
 import com.noah060315.oneuimusic.ui.theme.OneUiShapes
 import com.noah060315.oneuimusic.ui.theme.OneUiTheme
+import java.net.URI
+import java.util.Collections
+
+/**
+ * Pure helper generating stable Coil cache keys and bounded artwork prefetching for Home/Discover.
+ */
+object ArtworkCache {
+    private val googleArtHosts = setOf(
+        "lh3.googleusercontent.com",
+        "yt3.ggpht.com",
+        "yt3.googleusercontent.com",
+    )
+    private const val MAX_ENQUEUED_KEYS = 512
+    private val enqueuedKeys = Collections.synchronizedSet(LinkedHashSet<String>())
+
+    fun cacheKey(url: String): String {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return ""
+        return runCatching {
+            val uri = URI(trimmed)
+            val host = uri.host?.lowercase()
+            if (host != null && host in googleArtHosts) {
+                val scheme = uri.scheme?.lowercase() ?: "https"
+                "$scheme://$host${uri.rawPath.orEmpty()}"
+            } else {
+                trimmed
+            }
+        }.getOrDefault(trimmed)
+    }
+
+    fun buildRequest(context: Context, url: String): ImageRequest {
+        val key = cacheKey(url)
+        return ImageRequest.Builder(context)
+            .data(url)
+            .memoryCacheKey(key)
+            .diskCacheKey(key)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .networkCachePolicy(CachePolicy.ENABLED)
+            .build()
+    }
+
+    fun prefetch(context: Context, urls: Collection<String>, maxCount: Int = 48) {
+        if (urls.isEmpty() || maxCount <= 0) return
+        val loader = runCatching { SingletonImageLoader.get(context.applicationContext) }.getOrNull() ?: return
+        var scheduled = 0
+        for (raw in urls) {
+            if (scheduled >= maxCount) break
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) continue
+            val key = cacheKey(trimmed)
+            val added = synchronized(enqueuedKeys) {
+                if (key in enqueuedKeys) {
+                    false
+                } else {
+                    if (enqueuedKeys.size >= MAX_ENQUEUED_KEYS) {
+                        val iter = enqueuedKeys.iterator()
+                        if (iter.hasNext()) {
+                            iter.next()
+                            iter.remove()
+                        }
+                    }
+                    enqueuedKeys.add(key)
+                }
+            }
+            if (added) {
+                runCatching {
+                    loader.enqueue(buildRequest(context.applicationContext, trimmed))
+                }
+                scheduled++
+            }
+        }
+    }
+}
 
 /**
  * Rounded artwork container matching Samsung Music One UI cards (`18.dp` carousel cards,
@@ -46,6 +126,7 @@ fun ArtworkCard(
     labelSize: TextUnit = 13.sp,
 ) {
     val colors = OneUiTheme.colors
+    val context = LocalContext.current
     val startColor = accentStart?.let { Color(it) } ?: fallbackStartColor(title)
     val endColor = accentEnd?.let { Color(it) } ?: fallbackEndColor(title)
 
@@ -92,8 +173,9 @@ fun ArtworkCard(
         )
 
         if (!imageUrl.isNullOrBlank()) {
+            val request = remember(context, imageUrl) { ArtworkCache.buildRequest(context, imageUrl) }
             AsyncImage(
-                model = imageUrl,
+                model = request,
                 contentDescription = title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),

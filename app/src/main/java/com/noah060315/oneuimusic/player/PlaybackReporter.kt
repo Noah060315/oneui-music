@@ -1,10 +1,12 @@
 package com.noah060315.oneuimusic.player
 
 import android.os.SystemClock
+import android.util.Log
 import com.metrolist.innertubex.InnerTube
 import com.metrolist.innertubex.extraction.PlayableStream
 import com.metrolist.innertubex.extraction.PlaybackTrackingData
 import com.noah060315.oneuimusic.data.InnerTubeMusicRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -17,8 +19,10 @@ import java.util.Locale
  * Pure helper formatting media/real timestamps for YouTube Music `videostats` reporting.
  */
 object WatchtimeSchedule {
+    const val FIRST_FLUSH_MS = 10_000L
     const val DEFAULT_FLUSH_INTERVAL_SECONDS = 30
     const val MIN_SEGMENT_MS = 1_000L
+    const val MAX_RETRY_ATTEMPTS = 3
 
     fun formatSeconds(millis: Long): String {
         val safeSec = (millis.coerceAtLeast(0L)) / 1000.0
@@ -48,6 +52,7 @@ object WatchtimeSchedule {
  * Reports playback start (`registerPlaybackWithSession`) and periodic/final watchtime
  * (`registerWatchtimeWithSession`) directly to YouTube Music using the session snapshot captured
  * when playback began, mirroring official YouTube Music & Metrolist history/algorithm reporting.
+ * Retries transient 429/5xx/network failures up to 3 times.
  * Never logs tracking URLs, nonces, cookies, or media identifiers.
  */
 class PlaybackReporter(
@@ -63,6 +68,8 @@ class PlaybackReporter(
     private var startedWallMs: Long = 0L
     private var segmentStartMs: Long = 0L
     private var lastKnownPositionMs: Long = 0L
+    private var watchedMs: Long = 0L
+    private var nextFlushWatchedMs: Long = WatchtimeSchedule.FIRST_FLUSH_MS
     private var isPlaying: Boolean = false
     private var hasReportedStart: Boolean = false
 
@@ -85,6 +92,8 @@ class PlaybackReporter(
         startedWallMs = SystemClock.elapsedRealtime()
         segmentStartMs = startPositionMs.coerceAtLeast(0L)
         lastKnownPositionMs = segmentStartMs
+        watchedMs = 0L
+        nextFlushWatchedMs = WatchtimeSchedule.FIRST_FLUSH_MS
         isPlaying = true
         hasReportedStart = false
 
@@ -92,7 +101,7 @@ class PlaybackReporter(
         val cpn = tracking.clientPlaybackNonce
         if (!playbackUrl.isNullOrBlank() && cpn.isNotBlank()) {
             hasReportedStart = true
-            scope.launch(Dispatchers.IO) {
+            sendWithRetry("playback") {
                 repository.reportPlaybackStart(
                     playbackUrl = playbackUrl,
                     cpn = cpn,
@@ -108,8 +117,22 @@ class PlaybackReporter(
     }
 
     fun onPositionUpdated(positionMs: Long) {
-        if (positionMs >= 0L) {
-            lastKnownPositionMs = positionMs
+        if (activeTracking == null || positionMs < 0L) return
+        val prev = lastKnownPositionMs
+        val delta = positionMs - prev
+        if (isPlaying && delta in 1L..MAX_POSITION_STEP_MS) {
+            watchedMs += delta
+        }
+        lastKnownPositionMs = positionMs
+        if (isPlaying && watchedMs >= nextFlushWatchedMs) {
+            flushSegment(endPositionMs = positionMs, isFinal = false)
+            val elapsedWallSec = ((SystemClock.elapsedRealtime() - startedWallMs) / 1000L).coerceAtLeast(0L)
+            val intervalSec = WatchtimeSchedule.nextFlushDelaySeconds(
+                elapsedWallSeconds = elapsedWallSec,
+                scheduledSeconds = activeTracking?.scheduledFlushWalltimeSeconds.orEmpty(),
+                defaultIntervalSeconds = activeTracking?.defaultFlushIntervalSeconds,
+            )
+            nextFlushWatchedMs = watchedMs + intervalSec * 1000L
         }
     }
 
@@ -118,11 +141,14 @@ class PlaybackReporter(
         lastKnownPositionMs = positionMs.coerceAtLeast(0L)
         if (isPlaying && !playing) {
             isPlaying = false
+            // Keep active tracking alive across pauses/buffering; flush any accumulated segment.
             flushSegment(endPositionMs = lastKnownPositionMs, isFinal = false)
             stopFlushLoop()
         } else if (!isPlaying && playing) {
             isPlaying = true
-            segmentStartMs = lastKnownPositionMs
+            if (segmentStartMs <= 0L || lastKnownPositionMs < segmentStartMs) {
+                segmentStartMs = lastKnownPositionMs
+            }
             startFlushLoop()
         }
     }
@@ -145,6 +171,7 @@ class PlaybackReporter(
         activeSession = null
         activeItag = null
         activeVideoId = null
+        watchedMs = 0L
         isPlaying = false
         hasReportedStart = false
     }
@@ -184,12 +211,13 @@ class PlaybackReporter(
         val etMs = endPositionMs.coerceAtLeast(stMs)
         val deltaMs = etMs - stMs
         if (!isFinal && deltaMs < WatchtimeSchedule.MIN_SEGMENT_MS) return
+        if (isFinal && deltaMs <= 0L && watchedMs <= 0L) return
 
-        val rtMs = (SystemClock.elapsedRealtime() - startedWallMs).coerceAtLeast(0L)
+        val rtMs = watchedMs.coerceAtLeast((SystemClock.elapsedRealtime() - startedWallMs).coerceAtLeast(0L))
         segmentStartMs = etMs
 
         val itag = activeItag
-        scope.launch(Dispatchers.IO) {
+        sendWithRetry("watchtime") {
             repository.reportWatchtime(
                 watchtimeUrl = watchtimeUrl,
                 cpn = cpn,
@@ -204,7 +232,37 @@ class PlaybackReporter(
         }
     }
 
+    private fun sendWithRetry(kind: String, request: suspend () -> Int) {
+        scope.launch(Dispatchers.IO) {
+            repeat(WatchtimeSchedule.MAX_RETRY_ATTEMPTS) { attempt ->
+                val status = try {
+                    request()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    -1
+                }
+                if (status in 200..299) return@launch
+                if (status in 400..499 && status != 429) {
+                    Log.w(TAG, "$kind report rejected (HTTP $status)")
+                    return@launch
+                }
+                if (attempt == WatchtimeSchedule.MAX_RETRY_ATTEMPTS - 1) {
+                    Log.w(TAG, "$kind report failed after retries (code $status)")
+                } else {
+                    delay(RETRY_BASE_DELAY_MS shl attempt)
+                }
+            }
+        }
+    }
+
     fun release() {
         flushFinal(lastKnownPositionMs)
+    }
+
+    private companion object {
+        const val TAG = "PlaybackReporter"
+        const val MAX_POSITION_STEP_MS = 2_500L
+        const val RETRY_BASE_DELAY_MS = 5_000L
     }
 }

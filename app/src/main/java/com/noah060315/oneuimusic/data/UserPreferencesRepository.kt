@@ -25,6 +25,7 @@ data class UserPreferences(
     val homeRowOrderMode: HomeRowOrderMode = HomeRowOrderMode.AUTOMATIC,
     val homeRowOrder: List<String> = emptyList(),
     val likedTracks: List<Track> = emptyList(),
+    val dislikedTrackIds: Set<String> = emptySet(),
     val recentTracks: List<Track> = emptyList(),
 )
 
@@ -39,6 +40,7 @@ class UserPreferencesRepository(private val context: Context) {
         val HOME_ROW_ORDER_MODE = stringPreferencesKey("home_row_order_mode")
         val HOME_ROW_ORDER = stringPreferencesKey("home_row_order")
         val LIKED_TRACKS = stringPreferencesKey("liked_tracks")
+        val DISLIKED_TRACK_IDS = stringPreferencesKey("disliked_track_ids")
         val RECENT_TRACKS = stringPreferencesKey("recent_tracks")
     }
 
@@ -65,6 +67,10 @@ class UserPreferencesRepository(private val context: Context) {
             runCatching { json.decodeFromString<List<Track>>(raw) }.getOrNull()
         }.orEmpty()
 
+        val dislikedIds = prefs[Keys.DISLIKED_TRACK_IDS]?.let { raw ->
+            runCatching { json.decodeFromString<List<String>>(raw).toSet() }.getOrNull()
+        }.orEmpty()
+
         val recent = prefs[Keys.RECENT_TRACKS]?.let { raw ->
             runCatching { json.decodeFromString<List<Track>>(raw) }.getOrNull()
         }.orEmpty()
@@ -76,6 +82,7 @@ class UserPreferencesRepository(private val context: Context) {
             homeRowOrderMode = rowOrderMode,
             homeRowOrder = rowOrder,
             likedTracks = liked,
+            dislikedTrackIds = dislikedIds,
             recentTracks = recent,
         )
     }
@@ -110,7 +117,22 @@ class UserPreferencesRepository(private val context: Context) {
             } else {
                 listOf(track) + current
             }
-            prefs[Keys.LIKED_TRACKS] = json.encodeToString(updated.take(200))
+            prefs[Keys.LIKED_TRACKS] = json.encodeToString(updated.take(500))
+        }
+    }
+
+    suspend fun setTrackDisliked(videoId: String, disliked: Boolean) {
+        if (videoId.isBlank()) return
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.DISLIKED_TRACK_IDS]?.let { raw ->
+                runCatching { json.decodeFromString<List<String>>(raw).toMutableSet() }.getOrNull()
+            } ?: mutableSetOf()
+            if (disliked) {
+                current.add(videoId)
+            } else {
+                current.remove(videoId)
+            }
+            prefs[Keys.DISLIKED_TRACK_IDS] = json.encodeToString(current.toList().takeLast(500))
         }
     }
 

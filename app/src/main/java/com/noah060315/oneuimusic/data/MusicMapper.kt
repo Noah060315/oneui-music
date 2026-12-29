@@ -11,31 +11,49 @@ import com.metrolist.innertubex.pages.Section
 import com.metrolist.innertubex.pages.SongItem
 import com.metrolist.innertubex.pages.YTItem
 import com.noah060315.oneuimusic.data.model.FeedSection
+import com.noah060315.oneuimusic.data.model.HeroBannerSlide
 import com.noah060315.oneuimusic.data.model.HomeFeedData
+import com.noah060315.oneuimusic.data.model.HomeShelfStyle
 import com.noah060315.oneuimusic.data.model.MediaCardItem
 import com.noah060315.oneuimusic.data.model.MediaKind
 import com.noah060315.oneuimusic.data.model.MoodChip
 import com.noah060315.oneuimusic.data.model.Track
-
-import com.noah060315.oneuimusic.data.model.HomeShelfStyle
 
 /**
  * Pure mapper functions converting `innertubex` parsed pages into UI models.
  */
 object MusicMapper {
 
+    const val FOR_YOU_CHIP_ID = "for_you"
+    const val FOR_YOU_CHIP_LABEL = "For you"
+
     private val preferredChipKeywords = listOf(
         "Energise" to listOf("energize", "energise", "workout", "party"),
-        "For you" to listOf("feel good", "commute", "for you"),
         "Relax" to listOf("relax", "chill"),
         "Sleep" to listOf("sleep"),
+    )
+
+    private val heroSlideTitles = listOf(
+        "Featured picks",
+        "Listen again",
+        "Up next",
+        "Daily highlights",
+        "Top tracks",
+    )
+
+    private val heroSlidePalettes = listOf(
+        listOf(0xFF151428L, 0xFF221D52L, 0xFF332570L, 0xFF8B7CFFL),
+        listOf(0xFF12232BL, 0xFF1B3A46L, 0xFF295663L, 0xFF69C5D1L),
+        listOf(0xFF271825L, 0xFF42223CL, 0xFF5D2E4CL, 0xFFE394B3L),
+        listOf(0xFF261C14L, 0xFF432E20L, 0xFF62422CL, 0xFFE6AC7DL),
+        listOf(0xFF161F2AL, 0xFF223347L, 0xFF334966L, 0xFF7CA8FFL),
     )
 
     fun mapHomePage(page: BrowsePage, preservedChips: List<MoodChip>? = null): HomeFeedData {
         val mappedChips = if (page.chips.isNotEmpty()) {
             mapMoodChips(page.chips)
         } else {
-            preservedChips.orEmpty()
+            ensureForYouFirst(preservedChips.orEmpty())
         }
 
         val sections = page.sections.filter { it.items.isNotEmpty() }
@@ -83,8 +101,15 @@ object MusicMapper {
             .filter { it !== quickPicksSection && it !== listenAgainSection && it !== mixedSection }
             .mapNotNull { section -> section.toFeedSection(detectStyle = true) }
 
+        val banners = buildHeroBanners(
+            quickPicks = quickPicksItems,
+            listenAgain = listenAgainItems,
+            mixedForYou = mixedItems,
+            extraSections = extraSections,
+        )
+
         return HomeFeedData(
-            banners = emptyList(),
+            banners = banners,
             chips = mappedChips,
             quickPicksTitle = quickPicksSection?.title?.takeIf { it.isNotBlank() } ?: "Quick picks",
             quickPicks = quickPicksItems,
@@ -135,10 +160,23 @@ object MusicMapper {
             }
         }
 
+        val combinedExtra = current.extraSections + appended
+        val updatedBanners = if (current.banners.isEmpty() || current.banners.size < 3) {
+            buildHeroBanners(
+                quickPicks = quickPicks,
+                listenAgain = current.listenAgain,
+                mixedForYou = current.mixedForYou,
+                extraSections = combinedExtra,
+            ).ifEmpty { current.banners }
+        } else {
+            current.banners
+        }
+
         return current.copy(
+            banners = updatedBanners,
             quickPicksTitle = quickPicksTitle,
             quickPicks = quickPicks,
-            extraSections = current.extraSections + appended,
+            extraSections = combinedExtra,
             continuationToken = continuationPage.continuation?.token,
             continuationVisitorData = continuationPage.continuation?.visitorData,
             isLoadingMore = false,
@@ -146,13 +184,75 @@ object MusicMapper {
     }
 
     /**
-     * Always surfaces the 4 signature Samsung Music mood chips (`Energise`, `For you`, `Relax`, `Sleep`)
-     * mapped to real YouTube Music chip `params` when available, followed by additional YTM chips.
+     * Builds up to 5 featured Home hero carousel slides, each holding 3 song rows (when available)
+     * with blurred cover art background and direct play buttons.
+     */
+    fun buildHeroBanners(
+        quickPicks: List<MediaCardItem>,
+        listenAgain: List<MediaCardItem>,
+        mixedForYou: List<MediaCardItem>,
+        extraSections: List<FeedSection>,
+    ): List<HeroBannerSlide> {
+        val allItems = quickPicks + listenAgain + mixedForYou + extraSections.flatMap { it.items }
+        val songs = allItems
+            .filter { it.kind == MediaKind.SONG && !it.videoId.isNullOrBlank() }
+            .distinctBy { it.videoId ?: it.id }
+        val candidates = if (songs.size >= 3) {
+            songs
+        } else {
+            (songs + allItems.filter { !it.thumbnailUrl.isNullOrBlank() })
+                .distinctBy { it.videoId ?: it.id }
+        }
+        if (candidates.isEmpty()) return emptyList()
+
+        return candidates
+            .chunked(3)
+            .take(5)
+            .mapIndexed { idx, chunk ->
+                HeroBannerSlide(
+                    id = "hero_slide_$idx",
+                    title = heroSlideTitles.getOrElse(idx) { "Featured ${idx + 1}" },
+                    subtitle = if (chunk.size == 1) "1 song" else "${chunk.size} songs",
+                    accentColors = heroSlidePalettes[idx % heroSlidePalettes.size],
+                    thumbnailUrl = chunk.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
+                    tracks = chunk,
+                )
+            }
+    }
+
+    /**
+     * Guarantees `"For you"` (unfiltered default home feed) is always at index 0.
+     */
+    fun ensureForYouFirst(chips: List<MoodChip>): List<MoodChip> {
+        if (chips.isEmpty()) return emptyList()
+        val forYou = MoodChip(
+            id = FOR_YOU_CHIP_ID,
+            label = FOR_YOU_CHIP_LABEL,
+            params = null,
+            fallbackQuery = null,
+        )
+        val remaining = chips.filterNot {
+            it.id == FOR_YOU_CHIP_ID || it.label.equals(FOR_YOU_CHIP_LABEL, ignoreCase = true)
+        }
+        return listOf(forYou) + remaining
+    }
+
+    /**
+     * Always surfaces `"For you"` first (default unfiltered Home feed), followed by
+     * `Energise`, `Relax`, `Sleep` mapped to real YouTube Music chip `params` when available,
+     * and up to 8 additional YTM mood chips.
      */
     fun mapMoodChips(remoteChips: List<BrowseLink>): List<MoodChip> {
         val usedIndices = mutableSetOf<Int>()
-        val usedIds = mutableSetOf<String>()
-        val result = mutableListOf<MoodChip>()
+        val usedIds = mutableSetOf(FOR_YOU_CHIP_ID)
+        val result = mutableListOf(
+            MoodChip(
+                id = FOR_YOU_CHIP_ID,
+                label = FOR_YOU_CHIP_LABEL,
+                params = null,
+                fallbackQuery = null,
+            ),
+        )
 
         fun uniqueChipId(base: String): String {
             val sanitized = base.ifBlank { "chip" }
@@ -162,6 +262,13 @@ object MusicMapper {
                 suffix++
             }
             return "${sanitized}_$suffix"
+        }
+
+        // Skip any remote "For you" chip since index 0 is already the default unfiltered feed.
+        remoteChips.forEachIndexed { idx, chip ->
+            if (chip.title.equals(FOR_YOU_CHIP_LABEL, ignoreCase = true)) {
+                usedIndices += idx
+            }
         }
 
         preferredChipKeywords.forEach { (displayLabel, keywords) ->
@@ -214,7 +321,7 @@ object MusicMapper {
         return result
     }
 
-    fun SongItem.toTrack(defaultQuality: String = "Hi-Res"): Track {
+    fun SongItem.toTrack(defaultQuality: String = ""): Track {
         val artistName = artists.joinToString(", ") { it.name }.ifBlank { "YouTube Music" }
         return Track(
             id = id,
@@ -234,11 +341,10 @@ object MusicMapper {
     fun YTItem.toMediaCardItem(defaultBadge: String? = null): MediaCardItem? = when (this) {
         is SongItem -> {
             val artist = artists.joinToString(", ") { it.name }.ifBlank { "Selected" }
-            val quality = if (defaultBadge == "Daily Mix") "2026" else "Lossless"
             MediaCardItem(
                 id = "song_$id",
                 title = title,
-                subtitle = "$artist • $quality",
+                subtitle = artist,
                 badge = defaultBadge,
                 thumbnailUrl = upgradeThumbnail(thumbnail),
                 kind = MediaKind.SONG,
@@ -251,11 +357,11 @@ object MusicMapper {
         }
         is AlbumItem -> {
             val artist = artists.joinToString(", ") { it.name }.ifBlank { "Album" }
-            val yearSuffix = year?.toString() ?: "Hi-Res"
+            val sub = if (year != null) "$artist • $year" else artist
             MediaCardItem(
                 id = "album_$id",
                 title = title,
-                subtitle = "$artist • $yearSuffix",
+                subtitle = sub,
                 badge = defaultBadge,
                 thumbnailUrl = upgradeThumbnail(thumbnail),
                 kind = MediaKind.ALBUM,

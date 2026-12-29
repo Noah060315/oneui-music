@@ -32,7 +32,7 @@ data class Track(
     val albumId: String? = null,
     val thumbnailUrl: String? = null,
     val durationSeconds: Int? = null,
-    val qualityLabel: String = "Hi-Res",
+    val qualityLabel: String = "",
     val isDolbyAtmos: Boolean = false,
     val playlistSetVideoId: String? = null,
     val musicVideoType: String? = null,
@@ -71,6 +71,8 @@ data class HeroBannerSlide(
     val accentColors: List<Long>,
     val browseId: String? = null,
     val query: String? = null,
+    val thumbnailUrl: String? = null,
+    val tracks: List<MediaCardItem> = emptyList(),
 )
 
 @Serializable

@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,6 +60,7 @@ import com.noah060315.oneuimusic.data.model.HomeRowOrderMode
 import com.noah060315.oneuimusic.data.model.HomeShelfStyle
 import com.noah060315.oneuimusic.data.model.MediaCardItem
 import com.noah060315.oneuimusic.data.model.MoodChip
+import com.noah060315.oneuimusic.ui.components.ArtworkCache
 import com.noah060315.oneuimusic.ui.components.ArtworkCard
 import com.noah060315.oneuimusic.ui.components.HeroWaveBanner
 import com.noah060315.oneuimusic.ui.components.OneUiNoNetworkEmptyState
@@ -101,7 +103,23 @@ fun HomeScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = OneUiTheme.colors
+    val context = LocalContext.current
     val listState = rememberLazyListState()
+    LaunchedEffect(feed) {
+        val urls = buildList {
+            feed.banners.forEach { banner ->
+                banner.thumbnailUrl?.let(::add)
+                banner.tracks.forEach { it.thumbnailUrl?.let(::add) }
+            }
+            feed.quickPicks.forEach { it.thumbnailUrl?.let(::add) }
+            feed.listenAgain.forEach { it.thumbnailUrl?.let(::add) }
+            feed.mixedForYou.forEach { it.thumbnailUrl?.let(::add) }
+            feed.extraSections.forEach { section ->
+                section.items.forEach { it.thumbnailUrl?.let(::add) }
+            }
+        }
+        ArtworkCache.prefetch(context, urls)
+    }
     val orderedRows = remember(feed, homeRowOrderMode, homeRowOrder, songVersionsOnly) {
         HomeRowOrganizer.orderedRows(
             feed = feed,
@@ -252,7 +270,10 @@ fun HomeScreen(
                 item(key = "hero_banner") {
                     HeroWaveBanner(
                         banners = feed.banners,
+                        currentPlayingTrackId = currentPlayingTrackId,
+                        isPlaying = isPlaying,
                         onBannerClick = onBannerClick,
+                        onPlayTrackCard = onPlayCard,
                     )
                     Spacer(modifier = Modifier.height(18.dp))
                 }

@@ -26,11 +26,13 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -38,6 +40,7 @@ import androidx.compose.ui.unit.sp
 import com.noah060315.oneuimusic.data.HomeRowLayout
 import com.noah060315.oneuimusic.data.model.DiscoverFeedData
 import com.noah060315.oneuimusic.data.model.MediaCardItem
+import com.noah060315.oneuimusic.ui.components.ArtworkCache
 import com.noah060315.oneuimusic.ui.components.ArtworkCard
 import com.noah060315.oneuimusic.ui.components.OneUiGroupedCard
 import com.noah060315.oneuimusic.ui.components.OneUiInsetDivider
@@ -67,6 +70,21 @@ fun DiscoverScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = OneUiTheme.colors
+    val context = LocalContext.current
+
+    LaunchedEffect(feed) {
+        val urls = buildList {
+            feed.chartSections.forEach { section ->
+                section.items.forEach { item ->
+                    item.thumbnailUrl?.takeIf { it.isNotBlank() }?.let(::add)
+                }
+            }
+            feed.moodsAndGenres.forEach { item ->
+                item.thumbnailUrl?.takeIf { it.isNotBlank() }?.let(::add)
+            }
+        }
+        ArtworkCache.prefetch(context, urls)
+    }
 
     LazyColumn(
         modifier = modifier

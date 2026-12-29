@@ -1,11 +1,13 @@
 package com.noah060315.oneuimusic
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.noah060315.oneuimusic.ui.theme.DarkOneUiColors
 import com.noah060315.oneuimusic.ui.theme.LightOneUiColors
 import com.noah060315.oneuimusic.ui.theme.OneUiMotion
 import com.noah060315.oneuimusic.ui.theme.OneUiShapes
+import com.noah060315.oneuimusic.ui.theme.OneUiTypography
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -43,5 +45,24 @@ class OneUiTokensTest {
         assertEquals(0.96f, OneUiMotion.RecoilButtonScale, 0.0001f)
         assertEquals(0.98f, OneUiMotion.RecoilCardScale, 0.0001f)
         assertEquals(0.99f, OneUiMotion.RecoilListScale, 0.0001f)
+    }
+
+    @Test
+    fun typographyUsesSystemDefaultFontFamily() {
+        val styles = listOf(
+            OneUiTypography.displayLarge,
+            OneUiTypography.headlineLarge,
+            OneUiTypography.headlineMedium,
+            OneUiTypography.titleLarge,
+            OneUiTypography.titleMedium,
+            OneUiTypography.titleSmall,
+            OneUiTypography.bodyLarge,
+            OneUiTypography.bodyMedium,
+            OneUiTypography.bodySmall,
+            OneUiTypography.labelLarge,
+            OneUiTypography.labelMedium,
+            OneUiTypography.labelSmall,
+        )
+        assertTrue(styles.all { it.fontFamily == FontFamily.Default })
     }
 }

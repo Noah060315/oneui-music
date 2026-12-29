@@ -9,6 +9,7 @@ import com.noah060315.oneuimusic.data.HomeRowOrganizer
 import com.noah060315.oneuimusic.data.InnerTubeMusicRepository
 import com.noah060315.oneuimusic.data.LocalLibraryState
 import com.noah060315.oneuimusic.data.LocalMusicRepository
+import com.noah060315.oneuimusic.data.MusicMapper
 import com.noah060315.oneuimusic.data.NetworkMonitor
 import com.noah060315.oneuimusic.data.UserPreferences
 import com.noah060315.oneuimusic.data.UserPreferencesRepository
@@ -84,7 +85,25 @@ class MainViewModel(
         initialValue = UserPreferences(),
     )
 
-    private val initialHomeCache: HomeFeedData = feedCacheStore.loadHome() ?: HomeFeedData.empty()
+    private fun normalizeHomeFeed(raw: HomeFeedData): HomeFeedData {
+        val chips = MusicMapper.ensureForYouFirst(raw.chips)
+        val banners = raw.banners.ifEmpty {
+            MusicMapper.buildHeroBanners(
+                quickPicks = raw.quickPicks,
+                listenAgain = raw.listenAgain,
+                mixedForYou = raw.mixedForYou,
+                extraSections = raw.extraSections,
+            )
+        }
+        return raw.copy(chips = chips, banners = banners)
+    }
+
+    private fun defaultChipId(chips: List<MoodChip>): String =
+        chips.firstOrNull { it.id == MusicMapper.FOR_YOU_CHIP_ID }?.id
+            ?: chips.firstOrNull()?.id
+            ?: MusicMapper.FOR_YOU_CHIP_ID
+
+    private val initialHomeCache: HomeFeedData = normalizeHomeFeed(feedCacheStore.loadHome() ?: HomeFeedData.empty())
     private val initialDiscoverCache: DiscoverFeedData = feedCacheStore.loadDiscover() ?: DiscoverFeedData.empty()
 
     private val _selectedTab = MutableStateFlow(MainTab.HOME)
@@ -102,7 +121,7 @@ class MainViewModel(
     private val _homeState = MutableStateFlow(
         HomeUiState(
             feed = initialHomeCache,
-            selectedChipId = initialHomeCache.chips.firstOrNull()?.id.orEmpty(),
+            selectedChipId = defaultChipId(initialHomeCache.chips),
             isRefreshing = false,
         ),
     )
@@ -137,6 +156,11 @@ class MainViewModel(
     private var discoverLoaded = false
 
     init {
+        viewModelScope.launch {
+            preferencesRepository.preferences.collect { prefs ->
+                _dislikedIds.value = prefs.dislikedTrackIds
+            }
+        }
         if (networkMonitor.isOnline.value) {
             refreshHome()
             if (repository.accountState.value.isSignedIn) {
@@ -532,7 +556,7 @@ class MainViewModel(
                     state.copy(
                         feed = nextFeed,
                         isRefreshing = false,
-                        selectedChipId = chip?.id ?: nextFeed.chips.firstOrNull()?.id ?: state.selectedChipId,
+                        selectedChipId = chip?.id ?: defaultChipId(nextFeed.chips),
                     )
                 }
             }.onFailure {
@@ -594,8 +618,12 @@ class MainViewModel(
     }
 
     fun onBannerClick(banner: HeroBannerSlide) {
-        val q = banner.query ?: banner.title
-        openSearch(initialQuery = q)
+        if (banner.tracks.isNotEmpty()) {
+            playCard(banner.tracks.first(), banner.tracks)
+        } else {
+            val q = banner.query ?: banner.title
+            openSearch(initialQuery = q)
+        }
     }
 
     fun onCardClick(item: MediaCardItem) {
@@ -756,22 +784,11 @@ class MainViewModel(
     fun dismissError() = playerController.dismissError()
 
     fun toggleLikeCurrent() {
-        val current = playerState.value
-        val track = current.currentTrack ?: return
-        viewModelScope.launch {
-            if (accountState.value.isSignedIn) {
-                val isLiked = track.id in accountState.value.library.likedSongIds
-                val res = if (isLiked) repository.unlikeTrack(track) else repository.likeTrack(track)
-                res.onSuccess {
-                    if (!isLiked) {
-                        _dislikedIds.update { it - track.id }
-                    }
-                    showStatus(if (isLiked) "Removed from Liked songs" else "Saved to Liked songs")
-                }.onFailure { err ->
-                    showStatus(err.message ?: "Could not update like")
-                }
-            } else {
-                preferencesRepository.toggleLiked(track)
+        playerController.toggleLikeCurrentTrack { likedNow, error ->
+            if (error != null) {
+                showStatus(error)
+            } else if (accountState.value.isSignedIn) {
+                showStatus(if (likedNow) "Saved to Liked songs" else "Removed from Liked songs")
             }
         }
     }
@@ -791,8 +808,10 @@ class MainViewModel(
                 repository.dislikeTrack(track)
             }
             res.onSuccess {
-                _dislikedIds.update { ids -> if (isDisliked) ids - track.id else ids + track.id }
-                showStatus(if (isDisliked) "Removed dislike" else "Noted — tuning your recommendations")
+                val nowDisliked = !isDisliked
+                preferencesRepository.setTrackDisliked(track.id, nowDisliked)
+                _dislikedIds.update { ids -> if (nowDisliked) ids + track.id else ids - track.id }
+                showStatus(if (nowDisliked) "Noted — tuning your recommendations" else "Removed dislike")
             }.onFailure { err ->
                 showStatus(err.message ?: "Could not send feedback")
             }
@@ -806,15 +825,15 @@ class MainViewModel(
     }
 
     fun setAudioQuality(quality: PreferredAudioQuality) {
-        if (!accountState.value.isPremium) {
-            showStatus("YouTube Music Premium required to change audio quality")
-            return
-        }
         viewModelScope.launch {
             preferencesRepository.setAudioQuality(quality)
             playerController.reloadCurrentStreamQuality(quality)
             val label = quality.name.lowercase().replaceFirstChar { it.uppercase() }
-            showStatus("Audio quality set to $label")
+            if (quality == PreferredAudioQuality.HIGH && !accountState.value.isPremium) {
+                showStatus("Audio quality set to $label (256 kbps requires Premium)")
+            } else {
+                showStatus("Audio quality set to $label")
+            }
         }
     }
 

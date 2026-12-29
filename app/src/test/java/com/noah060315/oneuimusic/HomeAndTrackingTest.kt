@@ -10,6 +10,7 @@ import com.metrolist.innertubex.pages.SongItem
 import com.noah060315.oneuimusic.data.MusicMapper
 import com.noah060315.oneuimusic.data.model.HomeShelfStyle
 import com.noah060315.oneuimusic.player.WatchtimeSchedule
+import com.noah060315.oneuimusic.ui.components.ArtworkCache
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -126,5 +127,22 @@ class HomeAndTrackingTest {
         assertEquals(45, WatchtimeSchedule.nextFlushDelaySeconds(130L, schedule, 45))
         assertEquals(30, WatchtimeSchedule.nextFlushDelaySeconds(130L, schedule, null))
         assertEquals(10, WatchtimeSchedule.nextFlushDelaySeconds(130L, emptyList(), 3))
+    }
+
+    @Test
+    fun artworkCacheKeyStripsQueryOnGoogleHostsAndKeepsSizePath() {
+        assertEquals(
+            "https://lh3.googleusercontent.com/abc123=w544-h544",
+            ArtworkCache.cacheKey("https://lh3.googleusercontent.com/abc123=w544-h544?sqp=xyz&rs=123"),
+        )
+        assertEquals(
+            "https://yt3.ggpht.com/avatar=s544",
+            ArtworkCache.cacheKey("https://yt3.ggpht.com/avatar=s544?token=abc"),
+        )
+        assertEquals(
+            "https://example.com/cover.jpg?v=2",
+            ArtworkCache.cacheKey("https://example.com/cover.jpg?v=2"),
+        )
+        assertEquals("", ArtworkCache.cacheKey("   "))
     }
 }

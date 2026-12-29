@@ -404,7 +404,7 @@ fun MainScreen(
                 val sheetHeight = lerp(MiniPlayerMetrics.Height, maxHeight, p)
                 val sheetCorner = lerp(MiniPlayerMetrics.CornerRadius, 0.dp, p)
                 val sheetShape = RoundedCornerShape(sheetCorner)
-                val blurRadius = lerp(30.dp, 62.dp, p)
+                val blurRadius = lerp(36.dp, 76.dp, p)
                 val scrimAlpha = 0.28f + (0.48f - 0.28f) * p
                 val bottomScrimExtra = -0.18f * p
                 val topScrimExtra = 0.36f * p
@@ -455,6 +455,8 @@ fun MainScreen(
                         scrimAlpha = scrimAlpha,
                         bottomScrimExtra = bottomScrimExtra,
                         topScrimExtra = topScrimExtra,
+                        fluidBottomProgress = p,
+                        showFrostedTexture = true,
                         modifier = Modifier.fillMaxSize(),
                     )
 

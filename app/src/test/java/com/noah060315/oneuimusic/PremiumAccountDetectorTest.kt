@@ -14,8 +14,14 @@ class PremiumAccountDetectorTest {
         val upsellJson = """{"actions":[{"items":[{"text":"Get Music Premium"}]}]}"""
         assertEquals(false, PremiumAccountDetector.detectFromAccountMenuJson(upsellJson))
 
+        val upsellIconJson = """{"actions":[{"icon":{"iconType":"MUSIC_PREMIUM_UPSELL"}}]}"""
+        assertEquals(false, PremiumAccountDetector.detectFromAccountMenuJson(upsellIconJson))
+
         val memberJson = """{"header":{"icon":{"iconType":"YOUTUBE_MUSIC_PREMIUM"}}}"""
         assertEquals(true, PremiumAccountDetector.detectFromAccountMenuJson(memberJson))
+
+        val paidMembershipsJson = """{"actions":[{"text":"Paid memberships"}]}"""
+        assertEquals(true, PremiumAccountDetector.detectFromAccountMenuJson(paidMembershipsJson))
 
         val neutralJson = """{"header":{"accountName":"Alex"}}"""
         assertNull(PremiumAccountDetector.detectFromAccountMenuJson(neutralJson))
@@ -25,6 +31,12 @@ class PremiumAccountDetectorTest {
     fun detectsPremiumFromHomeTopbarLogo() {
         val premiumHome = """{"topbar":{"topbarLogoRenderer":{"iconImage":{"iconType":"YOUTUBE_MUSIC_PREMIUM"}}}}"""
         assertEquals(true, PremiumAccountDetector.detectFromHomeJson(premiumHome))
+
+        val tooltipHome = """{"topbar":{"topbarLogoRenderer":{"tooltip":"YouTube Music Premium"}}}"""
+        assertEquals(true, PremiumAccountDetector.detectFromHomeJson(tooltipHome))
+
+        val labelHome = """{"topbar":{"topbarLogoRenderer":{"label":"YouTube Music Premium"}}}"""
+        assertEquals(true, PremiumAccountDetector.detectFromHomeJson(labelHome))
 
         val freeHome = """{"contents":{"banner":"Get Music Premium"}}"""
         assertEquals(false, PremiumAccountDetector.detectFromHomeJson(freeHome))

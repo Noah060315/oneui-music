@@ -17,17 +17,18 @@ import com.metrolist.innertubex.models.response.AccountsListResponse
 import com.metrolist.innertubex.models.response.CreatePlaylistResponse
 import com.metrolist.innertubex.pages.AlbumItem
 import com.metrolist.innertubex.pages.ArtistItem
+import com.metrolist.innertubex.pages.BrowsePage
+import com.metrolist.innertubex.pages.ItemsPage
 import com.metrolist.innertubex.pages.PageContinuation
 import com.metrolist.innertubex.pages.PlaylistItem
 import com.metrolist.innertubex.pages.SearchFilter
 import com.metrolist.innertubex.pages.SongItem
+import com.metrolist.innertubex.pages.YTItem
 import com.metrolist.innertubex.pages.albumPage
 import com.metrolist.innertubex.pages.artistPage
 import com.metrolist.innertubex.pages.browsePage
-import com.metrolist.innertubex.pages.charts
-import com.metrolist.innertubex.pages.home
 import com.metrolist.innertubex.pages.lyrics
-import com.metrolist.innertubex.pages.moodsAndGenres
+import com.metrolist.innertubex.pages.moreItems
 import com.metrolist.innertubex.pages.moreSections
 import com.metrolist.innertubex.pages.playlistPage
 import com.metrolist.innertubex.pages.searchPage
@@ -116,6 +117,7 @@ class InnerTubeMusicRepository(context: Context) {
 
     private var activeSession: AccountSession? = null
     private var cachedHomeChips: List<MoodChip>? = null
+    private var premiumDetectionConclusive: Boolean = false
 
     private val _accountState = MutableStateFlow(AccountState())
     val accountState: StateFlow<AccountState> = _accountState.asStateFlow()
@@ -157,7 +159,11 @@ class InnerTubeMusicRepository(context: Context) {
 
     suspend fun prewarm() {
         withContext(Dispatchers.IO) {
-            runCatching { streams.prewarm(ContentHints(wantVideo = false)) }
+            runCatching {
+                streams.prewarm(
+                    ContentHints(wantVideo = false).withPremium(activeSession?.isPremium == true),
+                )
+            }
         }
     }
 
@@ -212,14 +218,13 @@ class InnerTubeMusicRepository(context: Context) {
                 ?.toAccountInfo()
                 ?: error("Signed-in account details were not returned. Please try again.")
 
-            val isPremium = resolvePremiumStatus(menuRawText, fallback = false)
             val accounts = fetchAvailableAccounts()
             val selectedAccount = accounts.firstOrNull { it.isSelected }
             val resolvedDataSyncId = AuthValidation.normalizeDataSyncId(selectedAccount?.dataSyncId)
                 ?: normalizedDataSyncId
             val resolvedPageId = selectedAccount?.pageId
 
-            val finalSession = AccountSession(
+            val baseFinalSession = AccountSession(
                 cookie = cookie,
                 visitorData = resolvedVisitorData,
                 dataSyncId = resolvedDataSyncId,
@@ -229,9 +234,12 @@ class InnerTubeMusicRepository(context: Context) {
                 email = accountInfo.email,
                 channelHandle = accountInfo.channelHandle,
                 avatarUrl = MusicMapper.upgradeThumbnail(accountInfo.thumbnailUrl),
-                isPremium = isPremium,
+                isPremium = false,
             )
-            applySessionToInnerTube(finalSession)
+            applySessionToInnerTube(baseFinalSession)
+            premiumDetectionConclusive = false
+            val isPremium = resolvePremiumStatus(menuRawText, fallback = false)
+            val finalSession = baseFinalSession.copy(isPremium = isPremium)
             activeSession = finalSession
             sessionStore.save(finalSession)
 
@@ -255,6 +263,7 @@ class InnerTubeMusicRepository(context: Context) {
         }.onFailure { err ->
             clearInnerTubeSession()
             activeSession = null
+            premiumDetectionConclusive = false
             _accountState.value = AccountState(
                 isSignedIn = false,
                 isAuthenticating = false,
@@ -328,7 +337,10 @@ class InnerTubeMusicRepository(context: Context) {
     }
 
     private suspend fun resolvePremiumStatus(menuRawJson: String, fallback: Boolean): Boolean {
-        PremiumAccountDetector.detectFromAccountMenuJson(menuRawJson)?.let { return it }
+        PremiumAccountDetector.detectFromAccountMenuJson(menuRawJson)?.let {
+            premiumDetectionConclusive = true
+            return it
+        }
         val homeRawJson = runCatching {
             val homeResponse = innerTube.browse(
                 YouTubeClient.WEB_REMIX,
@@ -339,11 +351,16 @@ class InnerTubeMusicRepository(context: Context) {
             )
             if (homeResponse.status.isSuccess()) homeResponse.bodyAsText() else null
         }.getOrNull()
-        PremiumAccountDetector.detectFromHomeJson(homeRawJson)?.let { return it }
+        PremiumAccountDetector.detectFromHomeJson(homeRawJson)?.let {
+            premiumDetectionConclusive = true
+            return it
+        }
+        premiumDetectionConclusive = false
         return fallback
     }
 
     suspend fun markAccountPremiumConfirmed() {
+        premiumDetectionConclusive = true
         val current = activeSession ?: return
         if (current.isPremium) return
         val updated = current.copy(isPremium = true)
@@ -370,6 +387,7 @@ class InnerTubeMusicRepository(context: Context) {
                 avatarUrl = MusicMapper.upgradeThumbnail(option.avatarUrl) ?: current.avatarUrl,
             )
             applySessionToInnerTube(updated)
+            premiumDetectionConclusive = false
 
             val menuResponse = innerTube.accountMenu(YouTubeClient.WEB_REMIX)
             val menuRawText = if (menuResponse.status.isSuccess()) menuResponse.bodyAsText() else null
@@ -432,6 +450,7 @@ class InnerTubeMusicRepository(context: Context) {
         withContext(Dispatchers.IO) {
             clearInnerTubeSession()
             activeSession = null
+            premiumDetectionConclusive = false
             cachedHomeChips = null
             sessionStore.clear()
         }
@@ -465,6 +484,81 @@ class InnerTubeMusicRepository(context: Context) {
         }
     }.getOrDefault(emptyList())
 
+    private suspend fun collectAllItems(
+        first: ItemsPage<YTItem>,
+        setLogin: Boolean,
+        maxPages: Int = 40,
+    ): Pair<List<YTItem>, Boolean> {
+        val collected = ArrayList<YTItem>(first.items.size)
+        collected.addAll(first.items)
+        val seenTokens = mutableSetOf<String>()
+        var continuation = first.continuation
+        var pagesFetched = 1
+        while (continuation != null && pagesFetched < maxPages) {
+            val token = continuation.token
+            if (token.isBlank() || !seenTokens.add(token)) break
+            val nextPage = runCatching {
+                innerTube.moreItems(continuation, setLogin = setLogin)
+            }.getOrNull() ?: break
+            if (nextPage.items.isEmpty()) break
+            collected.addAll(nextPage.items)
+            continuation = nextPage.continuation
+            pagesFetched++
+        }
+        return collected to (continuation != null)
+    }
+
+    private suspend fun collectAllSectionItems(
+        firstPage: BrowsePage,
+        setLogin: Boolean,
+        maxPages: Int = 15,
+    ): List<YTItem> {
+        val collected = mutableListOf<YTItem>()
+        val seenTokens = mutableSetOf<String>()
+        var pagesFetched = 1
+
+        suspend fun drainSectionContinuation(initial: PageContinuation?) {
+            var cont = initial
+            while (cont != null && pagesFetched < maxPages) {
+                val token = cont.token
+                if (token.isBlank() || !seenTokens.add(token)) break
+                val nextItems = runCatching {
+                    innerTube.moreItems(cont, setLogin = setLogin)
+                }.getOrNull() ?: break
+                if (nextItems.items.isEmpty()) break
+                collected.addAll(nextItems.items)
+                cont = nextItems.continuation
+                pagesFetched++
+            }
+        }
+
+        for (section in firstPage.sections) {
+            collected.addAll(section.items)
+            drainSectionContinuation(section.continuation)
+        }
+
+        var pageCont = firstPage.continuation
+        while (pageCont != null && pagesFetched < maxPages) {
+            val token = pageCont.token
+            if (token.isBlank() || !seenTokens.add(token)) break
+            val nextPage = runCatching {
+                innerTube.moreSections(pageCont, setLogin = setLogin)
+            }.getOrNull() ?: break
+            pagesFetched++
+            var addedAny = false
+            for (section in nextPage.sections) {
+                if (section.items.isNotEmpty()) {
+                    collected.addAll(section.items)
+                    addedAny = true
+                }
+                drainSectionContinuation(section.continuation)
+            }
+            if (!addedAny) break
+            pageCont = nextPage.continuation
+        }
+        return collected
+    }
+
     suspend fun loadAccountLibrary(): Result<AccountLibraryData> = withContext(Dispatchers.IO) {
         if (activeSession?.hasValidAuthCookie != true) {
             return@withContext Result.failure(IllegalStateException("Not signed in"))
@@ -475,17 +569,21 @@ class InnerTubeMusicRepository(context: Context) {
                 val likedDeferred = async {
                     runCatching {
                         val page = innerTube.playlistPage("LM", setLogin = true)
-                        page?.items?.items
-                            ?.filterIsInstance<SongItem>()
-                            ?.map { it.toTrack() }
-                            ?.distinctBy { it.id }
-                            .orEmpty()
+                        if (page != null) {
+                            val (allItems, _) = collectAllItems(page.items, setLogin = true, maxPages = 40)
+                            allItems
+                                .filterIsInstance<SongItem>()
+                                .map { it.toTrack() }
+                                .distinctBy { it.id }
+                        } else {
+                            emptyList()
+                        }
                     }.getOrNull()
                 }
                 val playlistsDeferred = async {
                     runCatching {
                         val page = innerTube.browsePage("FEmusic_liked_playlists", setLogin = true)
-                        page.sections.flatMap { it.items }
+                        collectAllSectionItems(page, setLogin = true, maxPages = 15)
                             .filterIsInstance<PlaylistItem>()
                             .mapNotNull { it.toMediaCardItem() }
                             .distinctBy { it.id }
@@ -494,7 +592,7 @@ class InnerTubeMusicRepository(context: Context) {
                 val albumsDeferred = async {
                     runCatching {
                         val page = innerTube.browsePage("FEmusic_liked_albums", setLogin = true)
-                        page.sections.flatMap { it.items }
+                        collectAllSectionItems(page, setLogin = true, maxPages = 15)
                             .filterIsInstance<AlbumItem>()
                             .mapNotNull { it.toMediaCardItem() }
                             .distinctBy { it.id }
@@ -503,7 +601,7 @@ class InnerTubeMusicRepository(context: Context) {
                 val artistsDeferred = async {
                     runCatching {
                         val page = innerTube.browsePage("FEmusic_library_corpus_track_artists", setLogin = true)
-                        page.sections.flatMap { it.items }
+                        collectAllSectionItems(page, setLogin = true, maxPages = 15)
                             .filterIsInstance<ArtistItem>()
                             .mapNotNull { it.toMediaCardItem() }
                             .distinctBy { it.id }
@@ -512,7 +610,7 @@ class InnerTubeMusicRepository(context: Context) {
                 val historyDeferred = async {
                     runCatching {
                         val page = innerTube.browsePage("FEmusic_history", setLogin = true)
-                        page.sections.flatMap { it.items }
+                        collectAllSectionItems(page, setLogin = true, maxPages = 15)
                             .filterIsInstance<SongItem>()
                             .map { it.toTrack() }
                             .distinctBy { it.id }
@@ -706,7 +804,7 @@ class InnerTubeMusicRepository(context: Context) {
         session: InnerTube.SessionSnapshot,
         positionMs: Long,
         itag: Int?,
-    ) = withContext(Dispatchers.IO) {
+    ): Int = withContext(Dispatchers.IO) {
         runCatching {
             innerTube.registerPlaybackWithSession(
                 YouTubeClient.WEB_REMIX,
@@ -717,8 +815,8 @@ class InnerTubeMusicRepository(context: Context) {
                 com.noah060315.oneuimusic.player.WatchtimeSchedule.formatSeconds(positionMs),
                 false,
                 itag,
-            )
-        }
+            ).status.value
+        }.getOrDefault(-1)
     }
 
     suspend fun reportWatchtime(
@@ -731,7 +829,7 @@ class InnerTubeMusicRepository(context: Context) {
         isFinal: Boolean,
         itag: Int?,
         session: InnerTube.SessionSnapshot,
-    ) = withContext(Dispatchers.IO) {
+    ): Int = withContext(Dispatchers.IO) {
         runCatching {
             innerTube.registerWatchtimeWithSession(
                 YouTubeClient.WEB_REMIX,
@@ -744,8 +842,8 @@ class InnerTubeMusicRepository(context: Context) {
                 isFinal,
                 itag,
                 session,
-            )
-        }
+            ).status.value
+        }.getOrDefault(-1)
     }
 
     suspend fun dislikeTrack(track: Track): Result<Unit> = withContext(Dispatchers.IO) {
@@ -764,15 +862,21 @@ class InnerTubeMusicRepository(context: Context) {
         withContext(Dispatchers.IO) {
             runCatching {
                 val isSignedIn = activeSession?.hasValidAuthCookie == true
-                val page = innerTube.home(params = chipParams)
+                val page = innerTube.browsePage("FEmusic_home", params = chipParams, setLogin = isSignedIn)
                 var mapped = MusicMapper.mapHomePage(page, preservedChips = cachedHomeChips)
                 if (page.chips.isNotEmpty() && chipParams == null) {
                     cachedHomeChips = mapped.chips
                 }
                 if (!mapped.isLive && !fallbackQuery.isNullOrBlank()) {
                     val searchRes = innerTube.searchPage(fallbackQuery, SearchFilter.SONGS)
-                    val songs = searchRes.items.mapNotNull { it.toMediaCardItem(defaultBadge = "Hi-Res") }
+                    val songs = searchRes.items.mapNotNull { it.toMediaCardItem(defaultBadge = null) }
                     mapped = mapped.copy(
+                        banners = MusicMapper.buildHeroBanners(
+                            quickPicks = emptyList(),
+                            listenAgain = songs.take(10),
+                            mixedForYou = songs.drop(2).take(6),
+                            extraSections = emptyList(),
+                        ),
                         listenAgain = songs.take(10).ifEmpty { mapped.listenAgain },
                         mixedForYou = songs.drop(2).take(6).ifEmpty { mapped.mixedForYou },
                         isLive = songs.isNotEmpty(),
@@ -820,15 +924,14 @@ class InnerTubeMusicRepository(context: Context) {
             runCatching {
                 val isSignedIn = activeSession?.hasValidAuthCookie == true
                 val page = innerTube.browsePage(browseId, params = params, setLogin = isSignedIn)
-                val tracks = page.sections
-                    .flatMap { it.items }
+                val tracks = collectAllSectionItems(page, setLogin = isSignedIn, maxPages = 10)
                     .filterIsInstance<SongItem>()
                     .distinctBy { it.id }
                     .map { it.toTrack() }
                 DetailPageData(
                     id = browseId,
                     title = page.title?.takeIf { it.isNotBlank() } ?: fallbackTitle,
-                    subtitle = "${tracks.size} items",
+                    subtitle = if (tracks.size == 1) "1 song" else "${tracks.size} songs",
                     thumbnailUrl = tracks.firstOrNull()?.thumbnailUrl,
                     tracks = tracks,
                     kind = MediaKind.PLAYLIST,
@@ -838,9 +941,14 @@ class InnerTubeMusicRepository(context: Context) {
 
     suspend fun loadDiscover(): Result<DiscoverFeedData> = withContext(Dispatchers.IO) {
         runCatching {
+            val isSignedIn = activeSession?.hasValidAuthCookie == true
             coroutineScope {
-                val chartsDeferred = async { runCatching { innerTube.charts() }.getOrNull() }
-                val moodsDeferred = async { runCatching { innerTube.moodsAndGenres() }.getOrNull() }
+                val chartsDeferred = async {
+                    runCatching { innerTube.browsePage("FEmusic_charts", setLogin = isSignedIn) }.getOrNull()
+                }
+                val moodsDeferred = async {
+                    runCatching { innerTube.browsePage("FEmusic_moods_and_genres", setLogin = isSignedIn) }.getOrNull()
+                }
 
                 val chartsPage = chartsDeferred.await()
                 val moodsPage = moodsDeferred.await()
@@ -921,21 +1029,52 @@ class InnerTubeMusicRepository(context: Context) {
 
     suspend fun loadAlbum(browseId: String): Result<DetailPageData> = withContext(Dispatchers.IO) {
         runCatching {
+            val isSignedIn = activeSession?.hasValidAuthCookie == true
             val page = innerTube.albumPage(browseId)
                 ?: error("Album not found")
+            val albumThumb = MusicMapper.upgradeThumbnail(page.album.thumbnail)
+            val allSongs = page.songs.toMutableList()
+            val seenTokens = mutableSetOf<String>()
+            var continuation = page.songsContinuation
+            var pagesFetched = 1
+            while (continuation != null && pagesFetched < 20) {
+                val token = continuation.token
+                if (token.isBlank() || !seenTokens.add(token)) break
+                val nextPage = runCatching {
+                    innerTube.moreItems(continuation, setLogin = isSignedIn)
+                }.getOrNull() ?: break
+                val moreSongs = nextPage.items.filterIsInstance<SongItem>()
+                if (moreSongs.isEmpty()) break
+                moreSongs.forEach { song ->
+                    allSongs.add(
+                        song.copy(
+                            thumbnail = song.thumbnail ?: page.album.thumbnail,
+                            artists = song.artists.ifEmpty { page.album.artists },
+                            album = song.album ?: com.metrolist.innertubex.pages.AlbumRef(page.album.title, browseId),
+                        ),
+                    )
+                }
+                continuation = nextPage.continuation
+                pagesFetched++
+            }
+            val tracks = allSongs.map { song ->
+                val base = song.toTrack()
+                if (base.thumbnailUrl.isNullOrBlank()) base.copy(thumbnailUrl = albumThumb) else base
+            }
             val artist = page.album.artists.joinToString(", ") { it.name }.ifBlank { "Album" }
+            val countLabel = if (tracks.size == 1) "1 song" else "${tracks.size} songs"
             val sub = buildString {
                 append(artist)
                 page.album.year?.let { append(" • $it") }
-                page.type?.let { append(" • $it") }
+                append(" • $countLabel")
             }
             DetailPageData(
                 id = browseId,
                 title = page.album.title,
                 subtitle = sub,
                 description = page.description,
-                thumbnailUrl = MusicMapper.upgradeThumbnail(page.album.thumbnail),
-                tracks = page.songs.map { it.toTrack(defaultQuality = "Lossless") },
+                thumbnailUrl = albumThumb,
+                tracks = tracks,
                 kind = MediaKind.ALBUM,
             )
         }
@@ -947,11 +1086,11 @@ class InnerTubeMusicRepository(context: Context) {
             val isSignedIn = activeSession?.hasValidAuthCookie == true
             val page = innerTube.playlistPage(cleanId, setLogin = isSignedIn)
                 ?: error("Playlist not found")
-            val tracks = page.items.items.filterIsInstance<SongItem>().map { it.toTrack() }
-            val sub = page.countText
-                ?: page.playlist.subtitle
-                ?: page.playlist.author?.name
-                ?: "${tracks.size} tracks"
+            val (allItems, hasMore) = collectAllItems(page.items, setLogin = isSignedIn, maxPages = 40)
+            val tracks = allItems.filterIsInstance<SongItem>().map { it.toTrack() }
+            val countLabel = "${tracks.size}${if (hasMore) "+" else ""} ${if (tracks.size == 1) "song" else "songs"}"
+            val authorName = page.playlist.author?.name?.takeIf { it.isNotBlank() && cleanId != "LM" }
+            val sub = if (authorName != null) "$authorName • $countLabel" else countLabel
             val canEdit = isSignedIn &&
                 cleanId != "LM" &&
                 tracks.any { !it.playlistSetVideoId.isNullOrBlank() }
@@ -960,7 +1099,8 @@ class InnerTubeMusicRepository(context: Context) {
                 title = page.playlist.title,
                 subtitle = sub,
                 description = page.description,
-                thumbnailUrl = MusicMapper.upgradeThumbnail(page.playlist.thumbnail),
+                thumbnailUrl = MusicMapper.upgradeThumbnail(page.playlist.thumbnail)
+                    ?: tracks.firstOrNull()?.thumbnailUrl,
                 tracks = tracks,
                 kind = MediaKind.PLAYLIST,
                 isUserEditablePlaylist = canEdit,
@@ -1033,20 +1173,42 @@ class InnerTubeMusicRepository(context: Context) {
         quality: PreferredAudioQuality,
         excludedClients: Set<String> = emptySet(),
     ): PlayableStream = withContext(Dispatchers.IO) {
+        val isSignedIn = activeSession?.hasValidAuthCookie == true
         val isPremiumAccount = activeSession?.isPremium == true
-        val mappedQuality = if (!isPremiumAccount) {
-            // Non-Premium accounts cannot access selectable High/256k quality tiers.
-            AudioQuality.AUTO
-        } else {
-            when (quality) {
-                PreferredAudioQuality.AUTO -> AudioQuality.AUTO
-                PreferredAudioQuality.HIGH -> AudioQuality.HIGH
-                PreferredAudioQuality.LOW -> AudioQuality.LOW
+        val mappedQuality = when (quality) {
+            PreferredAudioQuality.AUTO -> if (isPremiumAccount) AudioQuality.HIGH else AudioQuality.AUTO
+            PreferredAudioQuality.HIGH -> AudioQuality.HIGH
+            PreferredAudioQuality.LOW -> AudioQuality.LOW
+        }
+        val shouldTryPremium = isSignedIn &&
+            mappedQuality == AudioQuality.HIGH &&
+            (isPremiumAccount || !premiumDetectionConclusive)
+
+        if (shouldTryPremium) {
+            val premiumResult = runCatching {
+                streams.resolve(
+                    videoId = videoId,
+                    hints = ContentHints(wantVideo = false).withPremium(true),
+                    audioQuality = AudioQuality.HIGH,
+                    excludedClients = excludedClients,
+                )
+            }.getOrNull()
+            if (premiumResult != null) {
+                val bitrateKbps = premiumResult.stream.bitrate?.div(1000)?.takeIf { it > 0 }
+                if (PremiumAccountDetector.isPremiumStreamFormat(premiumResult.stream.itag, bitrateKbps)) {
+                    markAccountPremiumConfirmed()
+                } else if (!isPremiumAccount) {
+                    premiumDetectionConclusive = true
+                }
+                return@withContext premiumResult
+            }
+            if (!isPremiumAccount) {
+                premiumDetectionConclusive = true
             }
         }
         streams.resolve(
             videoId = videoId,
-            hints = ContentHints(wantVideo = false).withPremium(isPremiumAccount),
+            hints = ContentHints(wantVideo = false),
             audioQuality = mappedQuality,
             excludedClients = excludedClients,
         )

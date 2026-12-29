@@ -69,6 +69,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -87,6 +88,7 @@ import com.noah060315.oneuimusic.data.model.HomeRowOrderMode
 import com.noah060315.oneuimusic.data.model.MediaCardItem
 import com.noah060315.oneuimusic.data.model.PreferredAudioQuality
 import com.noah060315.oneuimusic.data.model.Track
+import com.noah060315.oneuimusic.ui.components.ArtworkCache
 import com.noah060315.oneuimusic.ui.components.ArtworkCard
 import com.noah060315.oneuimusic.ui.components.OneUiGroupedCard
 import com.noah060315.oneuimusic.ui.components.OneUiInsetDivider
@@ -257,10 +259,11 @@ fun MenuScreen(
     val historyCount = if (accountState.isSignedIn) library.history.size else preferences.recentTracks.size
 
     val isPremium = accountState.isPremium
+    val qualityName = preferences.audioQuality.name.lowercase().replaceFirstChar { it.uppercase() }
     val qualityLabel = when {
-        isPremium -> preferences.audioQuality.name.lowercase().replaceFirstChar { it.uppercase() }
-        accountState.isSignedIn -> "YouTube Music Premium required"
-        else -> "Sign in with YouTube Music Premium"
+        isPremium -> "$qualityName • YouTube Music Premium (up to 256 kbps)"
+        accountState.isSignedIn -> "$qualityName • Standard (256 kbps requires Premium)"
+        else -> "$qualityName • Sign in with Premium for 256 kbps"
     }
     val rowLayoutLabel = if (preferences.homeRowOrderMode == HomeRowOrderMode.AUTOMATIC) {
         "Automatic"
@@ -395,14 +398,33 @@ fun MenuScreen(
                             AccountAvatar(avatarUrl = profile?.avatarUrl, size = 48.dp)
                             Spacer(modifier = Modifier.width(14.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = profile?.name ?: "YouTube Music",
-                                    color = colors.onSurfaceHighest,
-                                    fontSize = 16.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = profile?.name ?: "YouTube Music",
+                                        color = colors.onSurfaceHighest,
+                                        fontSize = 16.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (isPremium) {
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .background(colors.primary.copy(alpha = 0.18f), OneUiShapes.Pill)
+                                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                                        ) {
+                                            Text(
+                                                text = "Premium",
+                                                color = colors.primaryHigh,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
                                 val subtitle = profile?.channelHandle
                                     ?: profile?.email
                                     ?: "Connected"
@@ -668,25 +690,24 @@ fun MenuScreen(
                 OneUiGroupedCard {
                     Column(
                         modifier = Modifier
-                            .padding(horizontal = 18.dp, vertical = 14.dp)
-                            .alpha(if (isPremium) 1f else 0.44f),
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             OneUiIconBadge(
                                 icon = Icons.Rounded.GraphicEq,
-                                tint = if (isPremium) colors.primaryHigh else colors.muted,
+                                tint = colors.primaryHigh,
                             )
                             Spacer(modifier = Modifier.width(14.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "Audio quality",
-                                    color = if (isPremium) colors.onSurfaceHighest else colors.onSurfaceLow,
+                                    color = colors.onSurfaceHighest,
                                     fontSize = 15.5.sp,
                                     fontWeight = FontWeight.Medium,
                                 )
                                 Text(
                                     text = qualityLabel,
-                                    color = if (isPremium) colors.primaryHigh else colors.muted,
+                                    color = if (isPremium) colors.primaryHigh else colors.onSurfaceLowest,
                                     fontSize = 12.5.sp,
                                 )
                             }
@@ -697,12 +718,12 @@ fun MenuScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             PreferredAudioQuality.entries.forEach { quality ->
-                                val selected = isPremium && preferences.audioQuality == quality
+                                val selected = preferences.audioQuality == quality
                                 val label = quality.name.lowercase().replaceFirstChar { it.uppercase() }
                                 OneUiChoicePill(
                                     label = label,
                                     selected = selected,
-                                    enabled = isPremium,
+                                    enabled = true,
                                     onClick = { onSelectAudioQuality(quality) },
                                     modifier = Modifier.weight(1f),
                                 )
@@ -970,9 +991,13 @@ private fun AccountAvatar(
     size: Dp,
 ) {
     val colors = OneUiTheme.colors
+    val context = LocalContext.current
     if (!avatarUrl.isNullOrBlank()) {
+        val request = remember(context, avatarUrl) {
+            ArtworkCache.buildRequest(context, avatarUrl)
+        }
         AsyncImage(
-            model = avatarUrl,
+            model = request,
             contentDescription = "Account avatar",
             contentScale = ContentScale.Crop,
             modifier = Modifier

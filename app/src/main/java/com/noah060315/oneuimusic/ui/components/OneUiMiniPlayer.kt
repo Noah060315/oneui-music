@@ -117,9 +117,11 @@ fun OneUiMiniPlayer(
             NativeBlurredCoverBackdrop(
                 imageUrl = track.thumbnailUrl,
                 title = track.title,
-                blurRadius = 30.dp,
+                blurRadius = 36.dp,
                 scrimAlpha = 0.28f,
                 bottomScrimExtra = 0f,
+                fluidBottomProgress = 0f,
+                showFrostedTexture = true,
                 modifier = Modifier.fillMaxSize(),
             )
         }

@@ -30,7 +30,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -105,6 +108,23 @@ class MusicPlayerController(
                 }
             }
         }
+        scope.launch {
+            combine(
+                _state.map { it.currentTrack?.id }.distinctUntilChanged(),
+                repository.accountState,
+                preferencesRepository.preferences,
+            ) { trackId, account, prefs ->
+                val isLiked = when {
+                    trackId == null -> false
+                    account.isSignedIn -> trackId in account.library.likedSongIds
+                    else -> prefs.likedTracks.any { it.id == trackId }
+                }
+                (trackId != null) to isLiked
+            }.distinctUntilChanged().collect { (hasTrack, liked) ->
+                PlaybackEngineBridge.updateActiveTrack(hasTrack)
+                PlaybackEngineBridge.updateLikedState(liked)
+            }
+        }
     }
 
     fun bindBridgeCallbacks() {
@@ -122,6 +142,45 @@ class MusicPlayerController(
         }
         PlaybackEngineBridge.onPlaybackError = { error ->
             handlePlaybackError(error)
+        }
+        PlaybackEngineBridge.onSkipNextRequested = {
+            skipNext()
+        }
+        PlaybackEngineBridge.onSkipPreviousRequested = {
+            skipPrevious()
+        }
+        PlaybackEngineBridge.onToggleLikeRequested = {
+            toggleLikeCurrentTrack()
+        }
+        PlaybackEngineBridge.onServiceStopping = {
+            playbackReporter.flushFinal(_state.value.positionMs)
+        }
+    }
+
+    fun toggleLikeCurrentTrack(onResult: ((likedNow: Boolean, error: String?) -> Unit)? = null) {
+        val track = _state.value.currentTrack ?: return
+        scope.launch {
+            val account = repository.accountState.value
+            if (account.isSignedIn) {
+                val isLiked = track.id in account.library.likedSongIds
+                val res = if (isLiked) repository.unlikeTrack(track) else repository.likeTrack(track)
+                res.onSuccess {
+                    val nowLiked = !isLiked
+                    if (nowLiked) {
+                        preferencesRepository.setTrackDisliked(track.id, false)
+                    }
+                    PlaybackEngineBridge.updateLikedState(nowLiked)
+                    onResult?.invoke(nowLiked, null)
+                }.onFailure { err ->
+                    onResult?.invoke(isLiked, err.message ?: "Could not update like")
+                }
+            } else {
+                val alreadyLiked = preferencesRepository.preferences.first().likedTracks.any { it.id == track.id }
+                preferencesRepository.toggleLiked(track)
+                val nowLiked = !alreadyLiked
+                PlaybackEngineBridge.updateLikedState(nowLiked)
+                onResult?.invoke(nowLiked, null)
+            }
         }
     }
 
@@ -170,7 +229,7 @@ class MusicPlayerController(
                     title = item.title,
                     artist = item.subtitle.substringBefore(" •").ifBlank { "YouTube Music" },
                     thumbnailUrl = item.thumbnailUrl,
-                    qualityLabel = "Hi-Res",
+                    qualityLabel = "",
                     musicVideoType = item.musicVideoType,
                 )
                 !item.playlistId.isNullOrBlank() -> {
