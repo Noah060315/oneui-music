@@ -63,6 +63,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -255,7 +256,12 @@ fun MenuScreen(
     val likedCount = if (accountState.isSignedIn) library.likedSongs.size else preferences.likedTracks.size
     val historyCount = if (accountState.isSignedIn) library.history.size else preferences.recentTracks.size
 
-    val qualityLabel = preferences.audioQuality.name.lowercase().replaceFirstChar { it.uppercase() }
+    val isPremium = accountState.isPremium
+    val qualityLabel = when {
+        isPremium -> preferences.audioQuality.name.lowercase().replaceFirstChar { it.uppercase() }
+        accountState.isSignedIn -> "YouTube Music Premium required"
+        else -> "Sign in with YouTube Music Premium"
+    }
     val rowLayoutLabel = if (preferences.homeRowOrderMode == HomeRowOrderMode.AUTOMATIC) {
         "Automatic"
     } else {
@@ -660,23 +666,27 @@ fun MenuScreen(
             item(key = "playback_group") {
                 OneUiFocusBlockHeader("Playback")
                 OneUiGroupedCard {
-                    Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .padding(horizontal = 18.dp, vertical = 14.dp)
+                            .alpha(if (isPremium) 1f else 0.44f),
+                    ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             OneUiIconBadge(
                                 icon = Icons.Rounded.GraphicEq,
-                                tint = colors.primaryHigh,
+                                tint = if (isPremium) colors.primaryHigh else colors.muted,
                             )
                             Spacer(modifier = Modifier.width(14.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "Audio quality",
-                                    color = colors.onSurfaceHighest,
+                                    color = if (isPremium) colors.onSurfaceHighest else colors.onSurfaceLow,
                                     fontSize = 15.5.sp,
                                     fontWeight = FontWeight.Medium,
                                 )
                                 Text(
                                     text = qualityLabel,
-                                    color = colors.primaryHigh,
+                                    color = if (isPremium) colors.primaryHigh else colors.muted,
                                     fontSize = 12.5.sp,
                                 )
                             }
@@ -687,11 +697,12 @@ fun MenuScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             PreferredAudioQuality.entries.forEach { quality ->
-                                val selected = preferences.audioQuality == quality
+                                val selected = isPremium && preferences.audioQuality == quality
                                 val label = quality.name.lowercase().replaceFirstChar { it.uppercase() }
                                 OneUiChoicePill(
                                     label = label,
                                     selected = selected,
+                                    enabled = isPremium,
                                     onClick = { onSelectAudioQuality(quality) },
                                     modifier = Modifier.weight(1f),
                                 )
@@ -1084,27 +1095,41 @@ private fun OneUiChoicePill(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val colors = OneUiTheme.colors
+    val clickModifier = if (enabled) {
+        Modifier.oneUiRecoilClickable(
+            scaleDown = OneUiMotion.RecoilButtonScale,
+            shape = OneUiShapes.Pill,
+            onClick = onClick,
+        )
+    } else {
+        Modifier
+    }
     Box(
         modifier = modifier
             .height(48.dp)
-            .oneUiRecoilClickable(
-                scaleDown = OneUiMotion.RecoilButtonScale,
-                shape = OneUiShapes.Pill,
-                onClick = onClick,
-            )
+            .then(clickModifier)
             .background(
-                color = if (selected) colors.primary else colors.surfacePill,
+                color = when {
+                    !enabled -> colors.surfaceContainer
+                    selected -> colors.primary
+                    else -> colors.surfacePill
+                },
                 shape = OneUiShapes.Pill,
             ),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            color = if (selected) Color.White else colors.onSurfaceLow,
+            color = when {
+                !enabled -> colors.muted
+                selected -> Color.White
+                else -> colors.onSurfaceLow
+            },
             fontSize = 13.5.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            fontWeight = if (selected && enabled) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

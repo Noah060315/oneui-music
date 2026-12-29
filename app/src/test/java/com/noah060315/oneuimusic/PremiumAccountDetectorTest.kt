@@ -1,0 +1,47 @@
+package com.noah060315.oneuimusic
+
+import com.noah060315.oneuimusic.data.PremiumAccountDetector
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PremiumAccountDetectorTest {
+
+    @Test
+    fun detectsPremiumFromAccountMenuJson() {
+        val upsellJson = """{"actions":[{"items":[{"text":"Get Music Premium"}]}]}"""
+        assertEquals(false, PremiumAccountDetector.detectFromAccountMenuJson(upsellJson))
+
+        val memberJson = """{"header":{"icon":{"iconType":"YOUTUBE_MUSIC_PREMIUM"}}}"""
+        assertEquals(true, PremiumAccountDetector.detectFromAccountMenuJson(memberJson))
+
+        val neutralJson = """{"header":{"accountName":"Alex"}}"""
+        assertNull(PremiumAccountDetector.detectFromAccountMenuJson(neutralJson))
+    }
+
+    @Test
+    fun detectsPremiumFromHomeTopbarLogo() {
+        val premiumHome = """{"topbar":{"topbarLogoRenderer":{"iconImage":{"iconType":"YOUTUBE_MUSIC_PREMIUM"}}}}"""
+        assertEquals(true, PremiumAccountDetector.detectFromHomeJson(premiumHome))
+
+        val freeHome = """{"contents":{"banner":"Get Music Premium"}}"""
+        assertEquals(false, PremiumAccountDetector.detectFromHomeJson(freeHome))
+
+        val unknownHome = """{"contents":{"tabs":[]}}"""
+        assertNull(PremiumAccountDetector.detectFromHomeJson(unknownHome))
+    }
+
+    @Test
+    fun identifiesPremiumStreamFormats() {
+        assertTrue(PremiumAccountDetector.isPremiumStreamFormat(itag = 141, bitrateKbps = 256))
+        assertTrue(PremiumAccountDetector.isPremiumStreamFormat(itag = 774, bitrateKbps = 252))
+        assertTrue(PremiumAccountDetector.isPremiumStreamFormat(itag = 999, bitrateKbps = 220))
+
+        assertFalse(PremiumAccountDetector.isPremiumStreamFormat(itag = 140, bitrateKbps = 128))
+        assertFalse(PremiumAccountDetector.isPremiumStreamFormat(itag = 251, bitrateKbps = 135))
+        assertFalse(PremiumAccountDetector.isPremiumStreamFormat(itag = 139, bitrateKbps = 48))
+        assertFalse(PremiumAccountDetector.isPremiumStreamFormat(itag = null, bitrateKbps = null))
+    }
+}

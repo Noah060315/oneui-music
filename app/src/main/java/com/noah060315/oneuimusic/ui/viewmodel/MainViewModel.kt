@@ -806,8 +806,15 @@ class MainViewModel(
     }
 
     fun setAudioQuality(quality: PreferredAudioQuality) {
+        if (!accountState.value.isPremium) {
+            showStatus("YouTube Music Premium required to change audio quality")
+            return
+        }
         viewModelScope.launch {
             preferencesRepository.setAudioQuality(quality)
+            playerController.reloadCurrentStreamQuality(quality)
+            val label = quality.name.lowercase().replaceFirstChar { it.uppercase() }
+            showStatus("Audio quality set to $label")
         }
     }
 

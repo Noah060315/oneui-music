@@ -174,6 +174,7 @@ data class AccountSession(
     val email: String? = null,
     val channelHandle: String? = null,
     val avatarUrl: String? = null,
+    val isPremium: Boolean = false,
 ) {
     val hasValidAuthCookie: Boolean
         get() = AuthValidation.hasAuthCookie(cookie)
@@ -186,6 +187,7 @@ data class AccountProfile(
     val avatarUrl: String? = null,
     val authUser: String = "0",
     val pageId: String? = null,
+    val isPremium: Boolean = false,
 )
 
 data class AccountOption(
@@ -225,7 +227,10 @@ data class AccountState(
     val availableAccounts: List<AccountOption> = emptyList(),
     val library: AccountLibraryData = AccountLibraryData(),
     val errorMessage: String? = null,
-)
+) {
+    val isPremium: Boolean
+        get() = isSignedIn && profile?.isPremium == true
+}
 
 object AuthValidation {
     private val allowedHostSuffixes = listOf(

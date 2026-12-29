@@ -13,6 +13,7 @@ import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.metrolist.innertubex.extraction.PlayableStream
 import com.noah060315.oneuimusic.data.InnerTubeMusicRepository
+import com.noah060315.oneuimusic.data.PremiumAccountDetector
 import com.noah060315.oneuimusic.data.SongVersionFilter
 import com.noah060315.oneuimusic.data.UserPreferencesRepository
 import com.noah060315.oneuimusic.data.model.AudioStreamInfo
@@ -375,6 +376,9 @@ class MusicPlayerController(
             )
 
             val streamInfo = buildStreamInfo(playable, baseFormat)
+            if (PremiumAccountDetector.isPremiumStreamFormat(streamInfo.itag, streamInfo.bitrateKbps)) {
+                repository.markAccountPremiumConfirmed()
+            }
             _state.update {
                 it.copy(
                     audioFormatBadge = formatLabel,
@@ -440,16 +444,32 @@ class MusicPlayerController(
     private fun buildFormatBadge(playable: PlayableStream): String {
         val stream = playable.stream
         val codec = stream.codecs?.lowercase().orEmpty()
-        val bitrateKbps = stream.bitrate?.div(1000)
+        val bitrateKbps = stream.bitrate?.div(1000)?.takeIf { it > 0 }
         return when {
             codec.contains("ec-3") || codec.contains("ac-3") -> "Dolby Atmos"
-            codec.contains("opus") && bitrateKbps != null && bitrateKbps >= 140 -> "Opus ${bitrateKbps}k"
+            codec.contains("opus") && bitrateKbps != null -> "Opus ${bitrateKbps}k"
             codec.contains("opus") -> "Opus"
             codec.contains("mp4a") && bitrateKbps != null -> "AAC ${bitrateKbps}k"
-            bitrateKbps != null && bitrateKbps >= 192 -> "Hi-Res"
+            bitrateKbps != null && bitrateKbps >= 192 -> "Hi-Res ${bitrateKbps}k"
+            bitrateKbps != null -> "${bitrateKbps}k"
             playable is PlayableStream.Sabr -> "SABR Audio"
             playable is PlayableStream.Hls -> "HLS Live"
             else -> "System Audio"
+        }
+    }
+
+    fun reloadCurrentStreamQuality(newQuality: PreferredAudioQuality) {
+        val current = _state.value
+        val activeTrack = current.currentTrack ?: return
+        if (activeTrack.isLocal) return
+        val resumePosMs = PlaybackEngineBridge.exoPlayer?.currentPosition?.coerceAtLeast(0L)
+            ?: current.positionMs
+        excludedClientsForCurrent.clear()
+        retryCountForCurrent = 0
+        resolveJob?.cancel()
+        _state.update { it.copy(isBuffering = true, errorMessage = null) }
+        resolveJob = scope.launch {
+            resolveAndStart(activeTrack, newQuality, resumePosMs)
         }
     }
 

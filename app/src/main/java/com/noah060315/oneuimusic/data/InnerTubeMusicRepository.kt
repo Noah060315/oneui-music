@@ -134,6 +134,7 @@ class InnerTubeMusicRepository(context: Context) {
                     avatarUrl = restored.avatarUrl,
                     authUser = restored.authUser,
                     pageId = restored.pageId,
+                    isPremium = restored.isPremium,
                 ),
             )
         }
@@ -199,9 +200,10 @@ class InnerTubeMusicRepository(context: Context) {
                     error("Could not verify YouTube account (${menuResponse.status.value})$suffix.")
                 }
             }
-            val menuBody = json.decodeFromString<AccountMenuResponse>(menuResponse.bodyAsText())
+            val menuRawText = menuResponse.bodyAsText()
+            val menuBody = json.decodeFromString<AccountMenuResponse>(menuRawText)
             val accountInfo = menuBody.actions
-                ?.firstOrNull()
+                .firstOrNull()
                 ?.openPopupAction
                 ?.popup
                 ?.multiPageMenuRenderer
@@ -210,6 +212,7 @@ class InnerTubeMusicRepository(context: Context) {
                 ?.toAccountInfo()
                 ?: error("Signed-in account details were not returned. Please try again.")
 
+            val isPremium = resolvePremiumStatus(menuRawText, fallback = false)
             val accounts = fetchAvailableAccounts()
             val selectedAccount = accounts.firstOrNull { it.isSelected }
             val resolvedDataSyncId = AuthValidation.normalizeDataSyncId(selectedAccount?.dataSyncId)
@@ -226,6 +229,7 @@ class InnerTubeMusicRepository(context: Context) {
                 email = accountInfo.email,
                 channelHandle = accountInfo.channelHandle,
                 avatarUrl = MusicMapper.upgradeThumbnail(accountInfo.thumbnailUrl),
+                isPremium = isPremium,
             )
             applySessionToInnerTube(finalSession)
             activeSession = finalSession
@@ -238,6 +242,7 @@ class InnerTubeMusicRepository(context: Context) {
                 avatarUrl = MusicMapper.upgradeThumbnail(accountInfo.thumbnailUrl),
                 authUser = safeAuthUser,
                 pageId = resolvedPageId,
+                isPremium = isPremium,
             )
             cachedHomeChips = null
             _accountState.value = AccountState(
@@ -279,9 +284,10 @@ class InnerTubeMusicRepository(context: Context) {
         runCatching {
             val menuResponse = innerTube.accountMenu(YouTubeClient.WEB_REMIX)
             if (menuResponse.status.isSuccess()) {
-                val menuBody = json.decodeFromString<AccountMenuResponse>(menuResponse.bodyAsText())
+                val menuRawText = menuResponse.bodyAsText()
+                val menuBody = json.decodeFromString<AccountMenuResponse>(menuRawText)
                 val accountInfo = menuBody.actions
-                    ?.firstOrNull()
+                    .firstOrNull()
                     ?.openPopupAction
                     ?.popup
                     ?.multiPageMenuRenderer
@@ -289,12 +295,14 @@ class InnerTubeMusicRepository(context: Context) {
                     ?.activeAccountHeaderRenderer
                     ?.toAccountInfo()
                 if (accountInfo != null) {
+                    val isPremium = resolvePremiumStatus(menuRawText, fallback = current.isPremium)
                     val accounts = fetchAvailableAccounts()
                     val updated = current.copy(
                         accountName = accountInfo.name,
                         email = accountInfo.email,
                         channelHandle = accountInfo.channelHandle,
                         avatarUrl = MusicMapper.upgradeThumbnail(accountInfo.thumbnailUrl),
+                        isPremium = isPremium,
                     )
                     activeSession = updated
                     sessionStore.save(updated)
@@ -308,6 +316,7 @@ class InnerTubeMusicRepository(context: Context) {
                                 avatarUrl = MusicMapper.upgradeThumbnail(accountInfo.thumbnailUrl),
                                 authUser = updated.authUser,
                                 pageId = updated.pageId,
+                                isPremium = isPremium,
                             ),
                             availableAccounts = accounts.ifEmpty { state.availableAccounts },
                         )
@@ -316,6 +325,37 @@ class InnerTubeMusicRepository(context: Context) {
             }
         }
         loadAccountLibrary()
+    }
+
+    private suspend fun resolvePremiumStatus(menuRawJson: String, fallback: Boolean): Boolean {
+        PremiumAccountDetector.detectFromAccountMenuJson(menuRawJson)?.let { return it }
+        val homeRawJson = runCatching {
+            val homeResponse = innerTube.browse(
+                YouTubeClient.WEB_REMIX,
+                "FEmusic_home",
+                null,
+                null,
+                true,
+            )
+            if (homeResponse.status.isSuccess()) homeResponse.bodyAsText() else null
+        }.getOrNull()
+        PremiumAccountDetector.detectFromHomeJson(homeRawJson)?.let { return it }
+        return fallback
+    }
+
+    suspend fun markAccountPremiumConfirmed() {
+        val current = activeSession ?: return
+        if (current.isPremium) return
+        val updated = current.copy(isPremium = true)
+        activeSession = updated
+        withContext(Dispatchers.IO) {
+            sessionStore.save(updated)
+        }
+        _accountState.update { state ->
+            state.copy(
+                profile = state.profile?.copy(isPremium = true),
+            )
+        }
     }
 
     suspend fun switchAccount(option: AccountOption): Result<AccountProfile> = withContext(Dispatchers.IO) {
@@ -332,14 +372,20 @@ class InnerTubeMusicRepository(context: Context) {
             applySessionToInnerTube(updated)
 
             val menuResponse = innerTube.accountMenu(YouTubeClient.WEB_REMIX)
-            val info = if (menuResponse.status.isSuccess()) {
+            val menuRawText = if (menuResponse.status.isSuccess()) menuResponse.bodyAsText() else null
+            val info = if (menuRawText != null) {
                 runCatching {
-                    json.decodeFromString<AccountMenuResponse>(menuResponse.bodyAsText())
-                        .actions?.firstOrNull()?.openPopupAction?.popup?.multiPageMenuRenderer
+                    json.decodeFromString<AccountMenuResponse>(menuRawText)
+                        .actions.firstOrNull()?.openPopupAction?.popup?.multiPageMenuRenderer
                         ?.header?.activeAccountHeaderRenderer?.toAccountInfo()
                 }.getOrNull()
             } else {
                 null
+            }
+            val isPremium = if (menuRawText != null) {
+                resolvePremiumStatus(menuRawText, fallback = false)
+            } else {
+                false
             }
 
             val saved = updated.copy(
@@ -347,6 +393,7 @@ class InnerTubeMusicRepository(context: Context) {
                 email = info?.email ?: updated.email,
                 channelHandle = info?.channelHandle ?: updated.channelHandle,
                 avatarUrl = MusicMapper.upgradeThumbnail(info?.thumbnailUrl) ?: updated.avatarUrl,
+                isPremium = isPremium,
             )
             activeSession = saved
             sessionStore.save(saved)
@@ -362,6 +409,7 @@ class InnerTubeMusicRepository(context: Context) {
                 avatarUrl = saved.avatarUrl,
                 authUser = saved.authUser,
                 pageId = saved.pageId,
+                isPremium = isPremium,
             )
             _accountState.update {
                 it.copy(
@@ -985,14 +1033,20 @@ class InnerTubeMusicRepository(context: Context) {
         quality: PreferredAudioQuality,
         excludedClients: Set<String> = emptySet(),
     ): PlayableStream = withContext(Dispatchers.IO) {
-        val mappedQuality = when (quality) {
-            PreferredAudioQuality.AUTO -> AudioQuality.AUTO
-            PreferredAudioQuality.HIGH -> AudioQuality.HIGH
-            PreferredAudioQuality.LOW -> AudioQuality.LOW
+        val isPremiumAccount = activeSession?.isPremium == true
+        val mappedQuality = if (!isPremiumAccount) {
+            // Non-Premium accounts cannot access selectable High/256k quality tiers.
+            AudioQuality.AUTO
+        } else {
+            when (quality) {
+                PreferredAudioQuality.AUTO -> AudioQuality.AUTO
+                PreferredAudioQuality.HIGH -> AudioQuality.HIGH
+                PreferredAudioQuality.LOW -> AudioQuality.LOW
+            }
         }
         streams.resolve(
             videoId = videoId,
-            hints = ContentHints(wantVideo = false),
+            hints = ContentHints(wantVideo = false).withPremium(isPremiumAccount),
             audioQuality = mappedQuality,
             excludedClients = excludedClients,
         )
