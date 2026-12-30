@@ -3,10 +3,11 @@ package com.noah060315.oneuimusic.player
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Looper
 import androidx.annotation.OptIn
-import androidx.core.content.ContextCompat
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -15,6 +16,7 @@ import com.metrolist.innertubex.extraction.PlayableStream
 import com.noah060315.oneuimusic.data.InnerTubeMusicRepository
 import com.noah060315.oneuimusic.data.PremiumAccountDetector
 import com.noah060315.oneuimusic.data.SongVersionFilter
+import com.noah060315.oneuimusic.data.UserPreferences
 import com.noah060315.oneuimusic.data.UserPreferencesRepository
 import com.noah060315.oneuimusic.data.model.AudioStreamInfo
 import com.noah060315.oneuimusic.data.model.LyricsState
@@ -23,6 +25,7 @@ import com.noah060315.oneuimusic.data.model.MediaKind
 import com.noah060315.oneuimusic.data.model.PreferredAudioQuality
 import com.noah060315.oneuimusic.data.model.RepeatMode
 import com.noah060315.oneuimusic.data.model.Track
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -39,6 +42,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
 data class PlayerUiState(
@@ -64,7 +68,7 @@ data class PlayerUiState(
 /**
  * Coordinates stream extraction (`InnerTubeX`), local `MediaStore` playback, hardware audio route
  * detection, queue navigation (`QueueManager`), background playback (`PlaybackService` +
- * `MediaController`), lyrics, and smooth progress updates.
+ * `MediaController`), lyrics, next-track pre-resolution, and smooth progress updates.
  */
 @OptIn(UnstableApi::class)
 class MusicPlayerController(
@@ -81,18 +85,33 @@ class MusicPlayerController(
         repository = repository,
         scope = scope,
     )
+    private val transitionTracker = PlaybackTransitionTracker()
+
+    @Volatile
+    private var latestPreferences: UserPreferences = UserPreferences()
     private var activePlayable: PlayableStream? = null
     private var activePlaylistId: String? = null
     private var lastBaseFormatLabel: String = ""
     private var excludedClientsForCurrent = mutableSetOf<String>()
     private var retryCountForCurrent = 0
+    private var mediaCardJob: Job? = null
     private var resolveJob: Job? = null
+    private var preloadNextJob: Job? = null
+
+    @Volatile
+    private var preloadingVideoId: String? = null
     private var positionTickerJob: Job? = null
     private var lyricsJob: Job? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
+    private val songVersionCache = LinkedHashMap<String, Track>(32, 0.75f, true)
 
     init {
         bindBridgeCallbacks()
+        scope.launch {
+            preferencesRepository.preferences.collect { prefs ->
+                latestPreferences = prefs
+            }
+        }
         scope.launch {
             audioRouteMonitor.status.collect { route ->
                 _state.update { current ->
@@ -129,19 +148,35 @@ class MusicPlayerController(
 
     fun bindBridgeCallbacks() {
         PlaybackEngineBridge.onIsPlayingChanged = { playing ->
-            val pos = _state.value.positionMs
-            _state.update { it.copy(isPlaying = playing, isBuffering = if (playing) false else it.isBuffering) }
-            playbackReporter.onPlayStateChanged(playing, pos)
-            if (playing) startPositionTicker() else stopPositionTicker()
+            if (!transitionTracker.isLoadedCurrent()) {
+                if (!playing) {
+                    _state.update { it.copy(isPlaying = false, isBuffering = transitionTracker.isResolving) }
+                    stopPositionTicker()
+                }
+            } else {
+                val pos = _state.value.positionMs
+                _state.update {
+                    it.copy(
+                        isPlaying = playing,
+                        isBuffering = if (playing) false else transitionTracker.effectiveBuffering(it.isBuffering),
+                    )
+                }
+                playbackReporter.onPlayStateChanged(playing, pos)
+                if (playing) startPositionTicker() else stopPositionTicker()
+            }
         }
         PlaybackEngineBridge.onBufferingChanged = { buffering ->
-            _state.update { it.copy(isBuffering = buffering) }
+            _state.update { it.copy(isBuffering = transitionTracker.effectiveBuffering(buffering)) }
         }
         PlaybackEngineBridge.onPlaybackEnded = {
-            scope.launch { handleTrackEnded() }
+            if (transitionTracker.isLoadedCurrent()) {
+                scope.launch { handleTrackEnded() }
+            }
         }
         PlaybackEngineBridge.onPlaybackError = { error ->
-            handlePlaybackError(error)
+            if (transitionTracker.isLoadedCurrent()) {
+                handlePlaybackError(error)
+            }
         }
         PlaybackEngineBridge.onSkipNextRequested = {
             skipNext()
@@ -184,6 +219,18 @@ class MusicPlayerController(
         }
     }
 
+    private fun stopCurrentAudioImmediately() {
+        stopPositionTicker()
+        val player = PlaybackEngineBridge.exoPlayer ?: return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            PlaybackEngineBridge.stopCurrent(player)
+        } else {
+            scope.launch(Dispatchers.Main.immediate) {
+                PlaybackEngineBridge.exoPlayer?.let { PlaybackEngineBridge.stopCurrent(it) }
+            }
+        }
+    }
+
     private fun ensureServiceAndPlayer(): ExoPlayer? {
         PlaybackEngineBridge.exoPlayer?.let { return it }
         runCatching {
@@ -201,37 +248,71 @@ class MusicPlayerController(
         ensureServiceAndPlayer()?.let { return it }
         return suspendCancellableCoroutine { cont ->
             val previous = PlaybackEngineBridge.onPlayerAttached
-            PlaybackEngineBridge.onPlayerAttached = { player ->
+            lateinit var listener: (ExoPlayer) -> Unit
+            listener = { player ->
                 previous?.invoke(player)
+                if (PlaybackEngineBridge.onPlayerAttached === listener) {
+                    PlaybackEngineBridge.onPlayerAttached = previous
+                }
                 if (cont.isActive) cont.resume(player)
             }
-            scope.launch {
-                repeat(20) {
+            PlaybackEngineBridge.onPlayerAttached = listener
+            val pollJob = scope.launch {
+                repeat(80) {
                     PlaybackEngineBridge.exoPlayer?.let { ready ->
+                        if (PlaybackEngineBridge.onPlayerAttached === listener) {
+                            PlaybackEngineBridge.onPlayerAttached = previous
+                        }
                         if (cont.isActive) cont.resume(ready)
                         return@launch
                     }
-                    delay(100)
+                    delay(25L)
+                }
+                if (PlaybackEngineBridge.onPlayerAttached === listener) {
+                    PlaybackEngineBridge.onPlayerAttached = previous
                 }
                 if (cont.isActive) cont.resume(PlaybackEngineBridge.exoPlayer)
+            }
+            cont.invokeOnCancellation {
+                pollJob.cancel()
+                if (PlaybackEngineBridge.onPlayerAttached === listener) {
+                    PlaybackEngineBridge.onPlayerAttached = previous
+                }
             }
         }
     }
 
     fun playMediaCard(item: MediaCardItem, fallbackQueue: List<MediaCardItem> = emptyList()) {
-        scope.launch {
+        mediaCardJob?.cancel()
+        if (!item.videoId.isNullOrBlank()) {
+            val resolvedTrack = Track(
+                id = item.videoId,
+                title = item.title,
+                artist = item.subtitle.substringBefore(" •").ifBlank { "YouTube Music" },
+                thumbnailUrl = item.thumbnailUrl,
+                qualityLabel = "",
+                musicVideoType = item.musicVideoType,
+            )
+            val queueTracks = fallbackQueue.mapNotNull { card ->
+                card.videoId?.let { vid ->
+                    Track(
+                        id = vid,
+                        title = card.title,
+                        artist = card.subtitle.substringBefore(" •").ifBlank { "YouTube Music" },
+                        thumbnailUrl = card.thumbnailUrl,
+                        musicVideoType = card.musicVideoType,
+                    )
+                }
+            }.ifEmpty { listOf(resolvedTrack) }
+            playTrack(resolvedTrack, queueTracks)
+            return
+        }
+
+        mediaCardJob = scope.launch {
             _state.update { it.copy(isBuffering = true, errorMessage = null) }
-            val prefs = preferencesRepository.preferences.first()
+            val prefs = latestPreferences
             val query = item.fallbackSearchQuery ?: item.title
             val resolvedTrack = when {
-                !item.videoId.isNullOrBlank() -> Track(
-                    id = item.videoId,
-                    title = item.title,
-                    artist = item.subtitle.substringBefore(" •").ifBlank { "YouTube Music" },
-                    thumbnailUrl = item.thumbnailUrl,
-                    qualityLabel = "",
-                    musicVideoType = item.musicVideoType,
-                )
                 !item.playlistId.isNullOrBlank() -> {
                     val page = repository.loadPlaylist(item.playlistId).getOrNull()
                     if (page != null && page.tracks.isNotEmpty()) {
@@ -284,8 +365,19 @@ class MusicPlayerController(
         playlistId: String? = null,
     ) {
         playbackReporter.flushFinal(_state.value.positionMs)
+        mediaCardJob?.cancel()
         resolveJob?.cancel()
         lyricsJob?.cancel()
+        if (preloadingVideoId != track.id) {
+            preloadNextJob?.cancel()
+            preloadNextJob = null
+            preloadingVideoId = null
+        }
+
+        val generation = transitionTracker.beginTransition()
+        stopCurrentAudioImmediately()
+        ensureServiceAndPlayer()
+
         excludedClientsForCurrent.clear()
         retryCountForCurrent = 0
         activePlayable = null
@@ -332,30 +424,45 @@ class MusicPlayerController(
         if (track.isLocal) {
             resolveJob = scope.launch {
                 val player = awaitPlayer()
+                if (!transitionTracker.isCurrent(generation)) return@launch
                 if (player == null) {
-                    _state.update {
-                        it.copy(isBuffering = false, errorMessage = "Audio engine unavailable")
+                    if (transitionTracker.markFailed(generation)) {
+                        _state.update {
+                            it.copy(isBuffering = false, errorMessage = "Audio engine unavailable")
+                        }
                     }
                     return@launch
                 }
                 withContext(Dispatchers.Main.immediate) {
+                    if (!transitionTracker.markLoaded(generation)) return@withContext
                     PlaybackEngineBridge.playLocal(context, player, track, startPositionMs)
                 }
-                _state.update {
-                    it.copy(errorMessage = null)
+                if (transitionTracker.isCurrent(generation)) {
+                    _state.update { it.copy(errorMessage = null) }
+                    scheduleNextTrackPreload(generation)
                 }
             }
             return
         }
 
-        loadLyricsForVideo(track.id)
-
         val currentPlaylistId = activePlaylistId
         resolveJob = scope.launch {
-            val prefs = preferencesRepository.preferences.first()
+            val prefs = latestPreferences
             var targetTrack = track
             if (prefs.songVersionsOnly && SongVersionFilter.isVideoVersion(track.musicVideoType, track.title)) {
-                val songVersion = repository.resolveSongVersion(track)
+                val cachedSong = synchronized(songVersionCache) { songVersionCache[track.id] }
+                val songVersion = cachedSong ?: withTimeoutOrNull(SONG_VERSION_LOOKUP_TIMEOUT_MS) {
+                    repository.resolveSongVersion(track)
+                }?.also { resolved ->
+                    synchronized(songVersionCache) {
+                        songVersionCache[track.id] = resolved
+                        while (songVersionCache.size > MAX_SONG_VERSION_CACHE_ENTRIES) {
+                            val oldest = songVersionCache.keys.firstOrNull() ?: break
+                            songVersionCache.remove(oldest)
+                        }
+                    }
+                }
+                if (!transitionTracker.isCurrent(generation)) return@launch
                 if (songVersion != null && songVersion.id != track.id) {
                     targetTrack = songVersion
                     _state.update { current ->
@@ -372,25 +479,30 @@ class MusicPlayerController(
                             current
                         }
                     }
-                    loadLyricsForVideo(songVersion.id)
                 }
             }
 
-            resolveAndStart(targetTrack, prefs.audioQuality, startPositionMs)
+            resolveAndStart(targetTrack, prefs.audioQuality, startPositionMs, generation)
 
-            if (normalizedQueue.size <= 1) {
-                val related = repository.loadWatchQueue(
-                    videoId = targetTrack.id,
-                    playlistId = currentPlaylistId,
-                    songVersionsOnly = prefs.songVersionsOnly,
-                )
-                if (related.isNotEmpty()) {
-                    _state.update { current ->
-                        if (current.currentTrack?.id == targetTrack.id) {
-                            val merged = (listOf(targetTrack) + related.filterNot { it.id == targetTrack.id }).distinctBy { it.id }
-                            current.copy(queue = merged, currentIndex = 0)
-                        } else {
-                            current
+            if (transitionTracker.isCurrent(generation)) {
+                loadLyricsForVideo(targetTrack.id)
+                if (normalizedQueue.size <= 1) {
+                    val related = repository.loadWatchQueue(
+                        videoId = targetTrack.id,
+                        playlistId = currentPlaylistId,
+                        songVersionsOnly = prefs.songVersionsOnly,
+                    )
+                    if (related.isNotEmpty() && transitionTracker.isCurrent(generation)) {
+                        _state.update { current ->
+                            if (current.currentTrack?.id == targetTrack.id) {
+                                val merged = (listOf(targetTrack) + related.filterNot { it.id == targetTrack.id }).distinctBy { it.id }
+                                current.copy(queue = merged, currentIndex = 0)
+                            } else {
+                                current
+                            }
+                        }
+                        if (transitionTracker.isLoadedCurrent()) {
+                            scheduleNextTrackPreload(generation)
                         }
                     }
                 }
@@ -402,30 +514,41 @@ class MusicPlayerController(
         track: Track,
         quality: PreferredAudioQuality,
         startPositionMs: Long,
+        generation: Long,
     ) {
         try {
-            val playable = repository.resolveStream(
+            val excludedSnapshot = excludedClientsForCurrent.toSet()
+            val resolved = repository.resolveStream(
                 videoId = track.id,
                 quality = quality,
-                excludedClients = excludedClientsForCurrent,
+                excludedClients = excludedSnapshot,
             )
-            activePlayable = playable
+            val playable = resolved.playable
+            if (!transitionTracker.isCurrent(generation)) return
+
+            val player = awaitPlayer()
+            if (!transitionTracker.isCurrent(generation)) return
+            if (player == null) {
+                if (transitionTracker.markFailed(generation)) {
+                    _state.update {
+                        it.copy(isBuffering = false, errorMessage = "Audio engine unavailable")
+                    }
+                }
+                return
+            }
 
             val baseFormat = buildFormatBadge(playable)
             lastBaseFormatLabel = baseFormat
             val route = audioRouteMonitor.status.value
             val formatLabel = AudioRouteClassifier.combineFormatBadge(baseFormat, route)
-            val player = awaitPlayer()
-            if (player == null) {
-                _state.update {
-                    it.copy(isBuffering = false, errorMessage = "Audio engine unavailable")
-                }
-                return
-            }
 
-            withContext(Dispatchers.Main.immediate) {
+            val started = withContext(Dispatchers.Main.immediate) {
+                if (!transitionTracker.markLoaded(generation)) return@withContext false
+                activePlayable = playable
                 PlaybackEngineBridge.playStream(player, track, playable, startPositionMs)
+                true
             }
+            if (!started) return
 
             playbackReporter.onStreamStarted(
                 videoId = track.id,
@@ -434,30 +557,72 @@ class MusicPlayerController(
                 startPositionMs = startPositionMs,
             )
 
-            val streamInfo = buildStreamInfo(playable, baseFormat)
+            val streamInfo = buildStreamInfo(resolved, baseFormat)
             if (PremiumAccountDetector.isPremiumStreamFormat(streamInfo.itag, streamInfo.bitrateKbps)) {
                 repository.markAccountPremiumConfirmed()
             }
-            _state.update {
-                it.copy(
-                    audioFormatBadge = formatLabel,
-                    audioStreamInfo = streamInfo,
-                    audioRoute = route,
-                    currentTrack = it.currentTrack?.copy(qualityLabel = baseFormat),
-                    errorMessage = null,
-                )
+            if (transitionTracker.isCurrent(generation)) {
+                _state.update {
+                    it.copy(
+                        audioFormatBadge = formatLabel,
+                        audioStreamInfo = streamInfo,
+                        audioRoute = route,
+                        currentTrack = it.currentTrack?.copy(qualityLabel = baseFormat),
+                        errorMessage = null,
+                    )
+                }
+                scheduleNextTrackPreload(generation)
             }
-        } catch (e: kotlinx.coroutines.CancellationException) {
+        } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            _state.update {
-                it.copy(
-                    isBuffering = false,
-                    isPlaying = false,
-                    errorMessage = "Unable to stream track (${e.message?.take(60) ?: "network error"})",
-                )
+            if (transitionTracker.markFailed(generation)) {
+                _state.update {
+                    it.copy(
+                        isBuffering = false,
+                        isPlaying = false,
+                        errorMessage = "Unable to stream track (${e.message?.take(60) ?: "network error"})",
+                    )
+                }
             }
         }
+    }
+
+    private fun scheduleNextTrackPreload(generation: Long) {
+        val current = _state.value
+        if (current.shuffleEnabled || current.queue.size <= 1) return
+        val nextIdx = QueueManager.nextIndex(
+            currentIndex = current.currentIndex,
+            size = current.queue.size,
+            shuffle = false,
+            repeatMode = current.repeatMode,
+            manualSkip = true,
+        ) ?: return
+        val nextTrack = current.queue.getOrNull(nextIdx) ?: return
+        if (nextTrack.isLocal || nextTrack.id == current.currentTrack?.id) return
+        if (preloadingVideoId == nextTrack.id && preloadNextJob?.isActive == true) return
+
+        preloadNextJob?.cancel()
+        preloadingVideoId = nextTrack.id
+        val quality = latestPreferences.audioQuality
+        preloadNextJob = scope.launch(Dispatchers.IO) {
+            delay(NEXT_TRACK_PRELOAD_DELAY_MS)
+            if (!transitionTracker.isCurrent(generation)) return@launch
+            repository.preResolveStream(nextTrack.id, quality)
+        }
+    }
+
+    private fun extractHttpStatusCode(error: Throwable?): Int? {
+        var current = error
+        var depth = 0
+        while (current != null && depth < 6) {
+            if (current is HttpDataSource.InvalidResponseCodeException) {
+                return current.responseCode
+            }
+            current = current.cause
+            depth++
+        }
+        return null
     }
 
     private fun parseContainer(mimeType: String?): String? {
@@ -475,7 +640,11 @@ class MusicPlayerController(
         }
     }
 
-    private fun buildStreamInfo(playable: PlayableStream, baseFormat: String): AudioStreamInfo {
+    private fun buildStreamInfo(
+        resolved: com.noah060315.oneuimusic.data.ResolvedPlayableStream,
+        baseFormat: String,
+    ): AudioStreamInfo {
+        val playable = resolved.playable
         val stream = playable.stream
         val protocol = when (playable) {
             is PlayableStream.Sabr -> "SABR adaptive"
@@ -497,6 +666,9 @@ class MusicPlayerController(
             protocol = protocol,
             sourceLabel = "YouTube Music",
             clientName = stream.clientName?.takeIf { it.isNotBlank() },
+            profileId = stream.profileId.takeIf { it.isNotBlank() },
+            qualityMode = resolved.qualityMode,
+            resolutionNote = resolved.resolutionNote,
         )
     }
 
@@ -526,9 +698,15 @@ class MusicPlayerController(
         excludedClientsForCurrent.clear()
         retryCountForCurrent = 0
         resolveJob?.cancel()
-        _state.update { it.copy(isBuffering = true, errorMessage = null) }
+        preloadNextJob?.cancel()
+        preloadNextJob = null
+        preloadingVideoId = null
+        val generation = transitionTracker.beginTransition()
+        stopCurrentAudioImmediately()
+        _state.update { it.copy(isBuffering = true, isPlaying = false, errorMessage = null) }
         resolveJob = scope.launch {
-            resolveAndStart(activeTrack, newQuality, resumePosMs)
+            repository.prepareForQualityReload(activeTrack.id, newQuality)
+            resolveAndStart(activeTrack, newQuality, resumePosMs, generation)
         }
     }
 
@@ -539,10 +717,14 @@ class MusicPlayerController(
         if (activeTrack != null && !activeTrack.isLocal && playable != null && retryCountForCurrent < 2) {
             retryCountForCurrent++
             excludedClientsForCurrent += playable.stream.profileId
+            val httpCode = extractHttpStatusCode(error)
             resolveJob?.cancel()
+            val generation = transitionTracker.beginTransition()
+            stopCurrentAudioImmediately()
+            _state.update { it.copy(isBuffering = true, isPlaying = false, errorMessage = null) }
             resolveJob = scope.launch {
-                val prefs = preferencesRepository.preferences.first()
-                resolveAndStart(activeTrack, prefs.audioQuality, current.positionMs)
+                repository.reportStreamFailure(activeTrack.id, playable, httpCode)
+                resolveAndStart(activeTrack, latestPreferences.audioQuality, current.positionMs, generation)
             }
         } else {
             _state.update {
@@ -556,7 +738,13 @@ class MusicPlayerController(
     }
 
     fun togglePlayPause() {
-        if (_state.value.currentTrack == null) return
+        val current = _state.value
+        val activeTrack = current.currentTrack ?: return
+        if (transitionTracker.isResolving) return
+        if (!transitionTracker.isLoadedCurrent()) {
+            playTrack(activeTrack, current.queue, startPositionMs = current.positionMs)
+            return
+        }
         val player = ensureServiceAndPlayer() ?: return
         if (player.isPlaying) {
             player.pause()
@@ -603,6 +791,7 @@ class MusicPlayerController(
         }
         _state.update { it.copy(positionMs = clamped) }
 
+        if (!transitionTracker.isLoadedCurrent()) return
         val playable = activePlayable
         val player = PlaybackEngineBridge.exoPlayer ?: return
         if (playable is PlayableStream.Sabr) {
@@ -614,7 +803,16 @@ class MusicPlayerController(
     }
 
     fun toggleShuffle() {
-        _state.update { it.copy(shuffleEnabled = !it.shuffleEnabled) }
+        var shuffleNow = false
+        _state.update {
+            shuffleNow = !it.shuffleEnabled
+            it.copy(shuffleEnabled = shuffleNow)
+        }
+        if (shuffleNow) {
+            preloadNextJob?.cancel()
+            preloadNextJob = null
+            preloadingVideoId = null
+        }
     }
 
     fun cycleRepeatMode() {
@@ -675,7 +873,7 @@ class MusicPlayerController(
         positionTickerJob = scope.launch(Dispatchers.Main.immediate) {
             while (isActive) {
                 val player = PlaybackEngineBridge.exoPlayer
-                if (player != null) {
+                if (player != null && transitionTracker.isLoadedCurrent()) {
                     val pos = player.currentPosition.coerceAtLeast(0L)
                     val dur = player.duration.takeIf { it > 0L } ?: _state.value.durationMs
                     val fmt = player.audioFormat
@@ -715,12 +913,21 @@ class MusicPlayerController(
 
     fun release() {
         playbackReporter.release()
+        mediaCardJob?.cancel()
         resolveJob?.cancel()
+        preloadNextJob?.cancel()
+        preloadingVideoId = null
         positionTickerJob?.cancel()
         lyricsJob?.cancel()
         controllerFuture?.let { future ->
             runCatching { MediaController.releaseFuture(future) }
         }
         controllerFuture = null
+    }
+
+    private companion object {
+        const val NEXT_TRACK_PRELOAD_DELAY_MS = 400L
+        const val SONG_VERSION_LOOKUP_TIMEOUT_MS = 2_000L
+        const val MAX_SONG_VERSION_CACHE_ENTRIES = 32
     }
 }

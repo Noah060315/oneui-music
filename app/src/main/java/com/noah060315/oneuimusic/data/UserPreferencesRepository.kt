@@ -10,6 +10,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.noah060315.oneuimusic.data.model.HomeRowOrderMode
 import com.noah060315.oneuimusic.data.model.PreferredAudioQuality
 import com.noah060315.oneuimusic.data.model.Track
+import com.noah060315.oneuimusic.ui.components.SamsungBlurConfig
 import com.noah060315.oneuimusic.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -24,6 +25,7 @@ data class UserPreferences(
     val songVersionsOnly: Boolean = false,
     val homeRowOrderMode: HomeRowOrderMode = HomeRowOrderMode.AUTOMATIC,
     val homeRowOrder: List<String> = emptyList(),
+    val blurConfig: SamsungBlurConfig = SamsungBlurConfig(),
     val likedTracks: List<Track> = emptyList(),
     val dislikedTrackIds: Set<String> = emptySet(),
     val recentTracks: List<Track> = emptyList(),
@@ -39,6 +41,7 @@ class UserPreferencesRepository(private val context: Context) {
         val SONG_VERSIONS_ONLY = booleanPreferencesKey("song_versions_only")
         val HOME_ROW_ORDER_MODE = stringPreferencesKey("home_row_order_mode")
         val HOME_ROW_ORDER = stringPreferencesKey("home_row_order")
+        val BLUR_CONFIG = stringPreferencesKey("blur_config")
         val LIKED_TRACKS = stringPreferencesKey("liked_tracks")
         val DISLIKED_TRACK_IDS = stringPreferencesKey("disliked_track_ids")
         val RECENT_TRACKS = stringPreferencesKey("recent_tracks")
@@ -63,6 +66,10 @@ class UserPreferencesRepository(private val context: Context) {
             runCatching { json.decodeFromString<List<String>>(raw) }.getOrNull()
         }.orEmpty()
 
+        val blurConfig = prefs[Keys.BLUR_CONFIG]?.let { raw ->
+            runCatching { json.decodeFromString<SamsungBlurConfig>(raw) }.getOrNull()
+        } ?: SamsungBlurConfig()
+
         val liked = prefs[Keys.LIKED_TRACKS]?.let { raw ->
             runCatching { json.decodeFromString<List<Track>>(raw) }.getOrNull()
         }.orEmpty()
@@ -81,6 +88,7 @@ class UserPreferencesRepository(private val context: Context) {
             songVersionsOnly = songVersionsOnly,
             homeRowOrderMode = rowOrderMode,
             homeRowOrder = rowOrder,
+            blurConfig = blurConfig,
             likedTracks = liked,
             dislikedTrackIds = dislikedIds,
             recentTracks = recent,
@@ -105,6 +113,10 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setHomeRowOrder(order: List<String>) {
         context.dataStore.edit { it[Keys.HOME_ROW_ORDER] = json.encodeToString(order.distinct()) }
+    }
+
+    suspend fun setBlurConfig(config: SamsungBlurConfig) {
+        context.dataStore.edit { it[Keys.BLUR_CONFIG] = json.encodeToString(config) }
     }
 
     suspend fun toggleLiked(track: Track) {

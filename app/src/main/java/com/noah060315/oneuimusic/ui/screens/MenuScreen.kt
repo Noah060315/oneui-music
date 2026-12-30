@@ -31,28 +31,20 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Reorder
 import androidx.compose.material.icons.rounded.SwitchAccount
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -63,7 +55,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -72,6 +63,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,15 +72,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-import com.noah060315.oneuimusic.BuildConfig
 import com.noah060315.oneuimusic.data.LocalLibraryState
 import com.noah060315.oneuimusic.data.UserPreferences
 import com.noah060315.oneuimusic.data.model.AccountOption
 import com.noah060315.oneuimusic.data.model.AccountState
-import com.noah060315.oneuimusic.data.model.HomeRowOrderMode
 import com.noah060315.oneuimusic.data.model.MediaCardItem
-import com.noah060315.oneuimusic.data.model.PreferredAudioQuality
-import com.noah060315.oneuimusic.data.model.Track
 import com.noah060315.oneuimusic.ui.components.ArtworkCache
 import com.noah060315.oneuimusic.ui.components.ArtworkCard
 import com.noah060315.oneuimusic.ui.components.OneUiGroupedCard
@@ -97,7 +86,6 @@ import com.noah060315.oneuimusic.ui.theme.OneUiMotion
 import com.noah060315.oneuimusic.ui.theme.OneUiShapes
 import com.noah060315.oneuimusic.ui.theme.OneUiSpacing
 import com.noah060315.oneuimusic.ui.theme.OneUiTheme
-import com.noah060315.oneuimusic.ui.theme.ThemeMode
 
 private val OneUiDividerInset = 68.dp
 private val ViewingAreaHeight = 196.dp
@@ -108,9 +96,7 @@ private val CollapsedHeaderHeight = 56.dp
  * - Upper **Viewing Area** with centered large title & glanceable subtitle that smoothly collapses
  *   into a compact pinned app bar as the user scrolls.
  * - Lower **Interaction Area** organized into distinct rounded **Focus Blocks** (`26.dp` cards)
- *   for comfortable one-handed thumb reach.
- * - Tinted circular icon badges, concise row labels, highlighted blue value subtexts,
- *   right-aligned toggle switches, and `48.dp` minimum touch targets throughout.
+ *   for Account and Library, with a right-aligned One UI settings gear opening [SettingsScreen].
  */
 @Composable
 fun MenuScreen(
@@ -126,12 +112,7 @@ fun MenuScreen(
     onOpenOfflineLibrary: () -> Unit = {},
     onOpenLibraryCard: (MediaCardItem) -> Unit,
     onCreatePlaylist: (String) -> Unit,
-    onSelectTheme: (ThemeMode) -> Unit,
-    onSelectAudioQuality: (PreferredAudioQuality) -> Unit,
-    onToggleSongVersionsOnly: (Boolean) -> Unit = {},
-    onOpenHomeRowOrder: () -> Unit = {},
-    onPrewarmClick: () -> Unit,
-    onPlayTrack: (Track, List<Track>) -> Unit,
+    onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = OneUiTheme.colors
@@ -144,7 +125,6 @@ fun MenuScreen(
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var showAccountSwitcher by remember { mutableStateOf(false) }
-    var prewarmStatus by remember { mutableStateOf("Ready") }
 
     val collapseRangePx = with(density) { (ViewingAreaHeight - CollapsedHeaderHeight).toPx() }
     val collapseProgress by remember(collapseRangePx) {
@@ -257,19 +237,7 @@ fun MenuScreen(
     val library = accountState.library
     val likedCount = if (accountState.isSignedIn) library.likedSongs.size else preferences.likedTracks.size
     val historyCount = if (accountState.isSignedIn) library.history.size else preferences.recentTracks.size
-
     val isPremium = accountState.isPremium
-    val qualityName = preferences.audioQuality.name.lowercase().replaceFirstChar { it.uppercase() }
-    val qualityLabel = when {
-        isPremium -> "$qualityName • YouTube Music Premium (up to 256 kbps)"
-        accountState.isSignedIn -> "$qualityName • Standard (256 kbps requires Premium)"
-        else -> "$qualityName • Sign in with Premium for 256 kbps"
-    }
-    val rowLayoutLabel = if (preferences.homeRowOrderMode == HomeRowOrderMode.AUTOMATIC) {
-        "Automatic"
-    } else {
-        "Manual order"
-    }
 
     Box(
         modifier = modifier
@@ -332,9 +300,39 @@ fun MenuScreen(
                 }
             }
 
-            // 2. Focus Block: Account
+            // 2. Focus Block: Account (with right-corner One UI settings gear icon)
             item(key = "account_group") {
-                OneUiFocusBlockHeader("Account")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 4.dp, bottom = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Account",
+                        color = colors.onSurfaceLowest,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .testTag("menu_settings_button")
+                            .semantics { contentDescription = "Settings" }
+                            .oneUiRecoilClickable(
+                                scaleDown = OneUiMotion.RecoilButtonScale,
+                                shape = CircleShape,
+                                onClick = onOpenSettings,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        OneUiSettingsGearIcon(
+                            color = colors.onSurfaceHigh,
+                            modifier = Modifier.size(23.dp),
+                        )
+                    }
+                }
                 OneUiGroupedCard {
                     if (!accountState.isSignedIn) {
                         Column(
@@ -683,197 +681,6 @@ fun MenuScreen(
                 }
                 Spacer(modifier = Modifier.height(20.dp))
             }
-
-            // 4. Focus Block: Playback
-            item(key = "playback_group") {
-                OneUiFocusBlockHeader("Playback")
-                OneUiGroupedCard {
-                    Column(
-                        modifier = Modifier
-                            .padding(horizontal = 18.dp, vertical = 14.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            OneUiIconBadge(
-                                icon = Icons.Rounded.GraphicEq,
-                                tint = colors.primaryHigh,
-                            )
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Audio quality",
-                                    color = colors.onSurfaceHighest,
-                                    fontSize = 15.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                Text(
-                                    text = qualityLabel,
-                                    color = if (isPremium) colors.primaryHigh else colors.onSurfaceLowest,
-                                    fontSize = 12.5.sp,
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            PreferredAudioQuality.entries.forEach { quality ->
-                                val selected = preferences.audioQuality == quality
-                                val label = quality.name.lowercase().replaceFirstChar { it.uppercase() }
-                                OneUiChoicePill(
-                                    label = label,
-                                    selected = selected,
-                                    enabled = true,
-                                    onClick = { onSelectAudioQuality(quality) },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-                    }
-
-                    OneUiInsetDivider(startInset = OneUiDividerInset)
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .oneUiRecoilClickable(
-                                scaleDown = OneUiMotion.RecoilListScale,
-                                shape = RoundedCornerShape(0.dp),
-                                onClick = { onToggleSongVersionsOnly(!preferences.songVersionsOnly) },
-                            )
-                            .padding(horizontal = 18.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        OneUiIconBadge(
-                            icon = Icons.Rounded.MusicNote,
-                            tint = Color(0xFF28B59B),
-                        )
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Song versions only",
-                                color = colors.onSurfaceHighest,
-                                fontSize = 15.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "Prefer official audio tracks",
-                                color = colors.onSurfaceLowest,
-                                fontSize = 12.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Switch(
-                            checked = preferences.songVersionsOnly,
-                            onCheckedChange = onToggleSongVersionsOnly,
-                            modifier = Modifier.testTag("menu_song_versions_toggle"),
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = colors.primary,
-                            ),
-                        )
-                    }
-
-                    OneUiInsetDivider(startInset = OneUiDividerInset)
-
-                    OneUiSettingsRow(
-                        icon = Icons.Rounded.Reorder,
-                        iconTint = colors.accentIndigo,
-                        title = "Home row layout",
-                        subtitle = rowLayoutLabel,
-                        valueHighlight = true,
-                        onClick = onOpenHomeRowOrder,
-                    )
-                }
-                Spacer(modifier = Modifier.height(20.dp))
-            }
-
-            // 5. Focus Block: Appearance & Engine
-            item(key = "appearance_group") {
-                OneUiFocusBlockHeader("Appearance")
-                OneUiGroupedCard {
-                    Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            OneUiIconBadge(
-                                icon = Icons.Rounded.Palette,
-                                tint = colors.accentIndigo,
-                            )
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Theme",
-                                    color = colors.onSurfaceHighest,
-                                    fontSize = 15.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                Text(
-                                    text = when (preferences.themeMode) {
-                                        ThemeMode.DARK -> "Dark"
-                                        ThemeMode.LIGHT -> "Light"
-                                        ThemeMode.SYSTEM -> "Follow system"
-                                    },
-                                    color = colors.primaryHigh,
-                                    fontSize = 12.5.sp,
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            ThemeMode.entries.forEach { mode ->
-                                val selected = preferences.themeMode == mode
-                                val label = when (mode) {
-                                    ThemeMode.DARK -> "Dark"
-                                    ThemeMode.LIGHT -> "Light"
-                                    ThemeMode.SYSTEM -> "System"
-                                }
-                                OneUiChoicePill(
-                                    label = label,
-                                    selected = selected,
-                                    onClick = { onSelectTheme(mode) },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-                    }
-
-                    OneUiInsetDivider(startInset = OneUiDividerInset)
-
-                    OneUiSettingsRow(
-                        icon = Icons.Rounded.Bolt,
-                        iconTint = Color(0xFFF09D38),
-                        title = "Prewarm stream engine",
-                        subtitle = prewarmStatus,
-                        valueHighlight = prewarmStatus != "Ready",
-                        onClick = {
-                            prewarmStatus = "Prewarming..."
-                            onPrewarmClick()
-                        },
-                    )
-                }
-                Spacer(modifier = Modifier.height(20.dp))
-            }
-
-            // 6. Focus Block: About
-            item(key = "about_group") {
-                OneUiFocusBlockHeader("About")
-                OneUiGroupedCard {
-                    OneUiSettingsRow(
-                        icon = Icons.Rounded.Info,
-                        iconTint = colors.onSurfaceLow,
-                        title = "Samsung Music",
-                        subtitle = "Version ${BuildConfig.VERSION_NAME}",
-                        showChevron = false,
-                        onClick = {},
-                    )
-                }
-            }
         }
 
         // Pinned compact One UI App Bar fading in cleanly as the Viewing Area collapses
@@ -888,12 +695,14 @@ fun MenuScreen(
                     .height(CollapsedHeaderHeight),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                Box(
+                Row(
                     modifier = Modifier
                         .align(Alignment.Center)
                         .widthIn(max = 680.dp)
                         .fillMaxWidth()
-                        .padding(horizontal = OneUiSpacing.ScreenHorizontal + 4.dp),
+                        .padding(start = OneUiSpacing.ScreenHorizontal + 4.dp, end = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = "Menu",
@@ -901,6 +710,22 @@ fun MenuScreen(
                         fontSize = 21.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .semantics { contentDescription = "Settings" }
+                            .oneUiRecoilClickable(
+                                scaleDown = OneUiMotion.RecoilButtonScale,
+                                shape = CircleShape,
+                                onClick = onOpenSettings,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        OneUiSettingsGearIcon(
+                            color = colors.onSurfaceHigh.copy(alpha = barAlpha),
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1111,52 +936,5 @@ private fun OneUiSettingsRow(
                 modifier = Modifier.size(20.dp),
             )
         }
-    }
-}
-
-@Composable
-private fun OneUiChoicePill(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-) {
-    val colors = OneUiTheme.colors
-    val clickModifier = if (enabled) {
-        Modifier.oneUiRecoilClickable(
-            scaleDown = OneUiMotion.RecoilButtonScale,
-            shape = OneUiShapes.Pill,
-            onClick = onClick,
-        )
-    } else {
-        Modifier
-    }
-    Box(
-        modifier = modifier
-            .height(48.dp)
-            .then(clickModifier)
-            .background(
-                color = when {
-                    !enabled -> colors.surfaceContainer
-                    selected -> colors.primary
-                    else -> colors.surfacePill
-                },
-                shape = OneUiShapes.Pill,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            color = when {
-                !enabled -> colors.muted
-                selected -> Color.White
-                else -> colors.onSurfaceLow
-            },
-            fontSize = 13.5.sp,
-            fontWeight = if (selected && enabled) FontWeight.SemiBold else FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }

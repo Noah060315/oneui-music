@@ -152,26 +152,76 @@ class MusicMapperTest {
     }
 
     @Test
-    fun buildsHeroBannersWithThreeRowsEachUpToFiveSlides() {
-        val songs = (1..18).mapNotNull { idx ->
+    fun buildsDistinctSpotlightHeroBannersFromSections() {
+        val listenAgain = listOfNotNull(
             SongItem(
-                id = "vid_$idx",
-                title = "Song $idx",
-                thumbnail = "https://lh3.googleusercontent.com/s$idx=w120-h120",
+                id = "la_1",
+                title = "Lose Control",
+                thumbnail = "https://lh3.googleusercontent.com/la1=w120-h120",
+                artists = listOf(ArtistRef("Teddy Swims", null)),
+            ).toMediaCardItem(defaultBadge = null),
+        )
+        val mixed = listOfNotNull(
+            PlaylistItem(
+                id = "VLPL_mix",
+                title = "Daily Discover Mix",
+                thumbnail = "https://lh3.googleusercontent.com/mx1=w120-h120",
+                author = ArtistRef("YouTube Music", null),
+            ).toMediaCardItem(defaultBadge = null),
+        )
+        val quickPicks = (1..3).mapNotNull { idx ->
+            SongItem(
+                id = "qp_$idx",
+                title = "Quick $idx",
+                thumbnail = "https://lh3.googleusercontent.com/qp$idx=w120-h120",
                 artists = listOf(ArtistRef("Artist $idx", null)),
             ).toMediaCardItem(defaultBadge = null)
         }
-        val slides = MusicMapper.buildHeroBanners(
-            quickPicks = songs,
-            listenAgain = emptyList(),
-            mixedForYou = emptyList(),
-            extraSections = emptyList(),
+        val trendingSection = com.noah060315.oneuimusic.data.model.FeedSection(
+            title = "Trending songs",
+            items = listOfNotNull(
+                SongItem(
+                    id = "tr_1",
+                    title = "Viral Track",
+                    thumbnail = "https://lh3.googleusercontent.com/tr1=w120-h120",
+                    artists = listOf(ArtistRef("Top Artist", null)),
+                ).toMediaCardItem(defaultBadge = null),
+            ),
         )
+        val albumSection = com.noah060315.oneuimusic.data.model.FeedSection(
+            title = "New releases",
+            items = listOfNotNull(
+                AlbumItem(
+                    id = "MPRE_alb1",
+                    title = "No Angel",
+                    thumbnail = "https://lh3.googleusercontent.com/alb1=w120-h120",
+                    artists = listOf(ArtistRef("Dido", null)),
+                    year = 1999,
+                ).toMediaCardItem(defaultBadge = null),
+            ),
+        )
+
+        val slides = MusicMapper.buildHeroBanners(
+            quickPicks = quickPicks,
+            listenAgain = listenAgain,
+            mixedForYou = mixed,
+            extraSections = listOf(trendingSection, albumSection),
+        )
+
         assertEquals(5, slides.size)
-        assertTrue(slides.all { it.tracks.size == 3 })
+        assertEquals("MOST LISTENED", slides[0].kicker)
+        assertEquals("Lose Control", slides[0].title)
+        assertEquals("RECOMMENDED PLAYLIST", slides[1].kicker)
+        assertEquals("Daily Discover Mix", slides[1].title)
+        assertEquals("TRENDING", slides[2].kicker)
+        assertEquals("Viral Track", slides[2].title)
+        assertEquals("FEATURED ALBUM", slides[3].kicker)
+        assertEquals("No Angel", slides[3].title)
+        assertEquals("QUICK PICK", slides[4].kicker)
+        assertTrue(slides.all { it.featuredItem != null })
         assertTrue(slides.all { !it.thumbnailUrl.isNullOrBlank() })
-        assertEquals("vid_1", slides[0].tracks[0].videoId)
-        assertEquals("vid_4", slides[1].tracks[0].videoId)
+        assertTrue(slides.all { it.footerTitle.isNotBlank() && it.footerSubtitle.isNotBlank() })
+        assertEquals(5, slides.map { it.featuredItem!!.id }.toSet().size)
     }
 
     @Test

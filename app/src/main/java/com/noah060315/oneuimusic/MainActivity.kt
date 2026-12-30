@@ -1,7 +1,9 @@
 package com.noah060315.oneuimusic
 
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -12,9 +14,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.noah060315.oneuimusic.ui.MainScreen
+import com.noah060315.oneuimusic.ui.components.SamsungBlurMode
+import com.noah060315.oneuimusic.ui.theme.DarkOneUiColors
+import com.noah060315.oneuimusic.ui.theme.LightOneUiColors
 import com.noah060315.oneuimusic.ui.theme.OneUiMusicTheme
 import com.noah060315.oneuimusic.ui.theme.ThemeMode
 import com.noah060315.oneuimusic.ui.viewmodel.MainViewModel
+import androidx.compose.ui.graphics.toArgb
 
 class MainActivity : ComponentActivity() {
 
@@ -39,6 +45,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+            val isNowPlayingOpen by viewModel.isNowPlayingOpen.collectAsStateWithLifecycle()
             val isDark = when (prefs.themeMode) {
                 ThemeMode.DARK -> true
                 ThemeMode.LIGHT -> false
@@ -58,6 +65,17 @@ class MainActivity : ComponentActivity() {
                         SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
                     },
                 )
+            }
+
+            LaunchedEffect(prefs.blurConfig.mode, isNowPlayingOpen, isDark) {
+                if (prefs.blurConfig.mode == SamsungBlurMode.WINDOW && isNowPlayingOpen) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
+                    window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
+                    val bgColor = if (isDark) DarkOneUiColors.background else LightOneUiColors.background
+                    window.setBackgroundDrawable(ColorDrawable(bgColor.toArgb()))
+                }
             }
 
             OneUiMusicTheme(themeMode = prefs.themeMode) {

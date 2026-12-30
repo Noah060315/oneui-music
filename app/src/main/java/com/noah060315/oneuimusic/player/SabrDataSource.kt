@@ -13,6 +13,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.IOException
 import java.util.concurrent.LinkedBlockingQueue
@@ -43,13 +45,23 @@ class SabrDataSource(
     private var currentBuffer: ByteArray? = null
     private var currentOffset = 0
     private var uri: Uri? = null
+    @Volatile
     private var opened = false
+    @Volatile
+    private var closed = false
     private var ended = false
+
+    private suspend fun enqueue(entry: QueueEntry) {
+        while (currentCoroutineContext().isActive && !closed) {
+            if (queue.offer(entry, 50L, TimeUnit.MILLISECONDS)) return
+        }
+    }
 
     override fun open(dataSpec: DataSpec): Long {
         uri = dataSpec.uri
         transferInitializing(dataSpec)
         ended = false
+        closed = false
         currentBuffer = null
         currentOffset = 0
         fatalError.set(null)
@@ -63,12 +75,12 @@ class SabrDataSource(
                     partialSegments = true,
                 ).collect { chunk ->
                     if (chunk.data.isNotEmpty()) {
-                        queue.put(QueueEntry.Chunk(chunk.data))
+                        enqueue(QueueEntry.Chunk(chunk.data))
                     }
                 }
-                queue.put(QueueEntry.EndOfStream)
+                enqueue(QueueEntry.EndOfStream)
             } catch (t: Throwable) {
-                if (t !is kotlinx.coroutines.CancellationException) {
+                if (t !is kotlinx.coroutines.CancellationException && !closed) {
                     fatalError.compareAndSet(null, t)
                     queue.offer(QueueEntry.Failure(t))
                 }
@@ -82,7 +94,7 @@ class SabrDataSource(
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
-        if (ended) return C.RESULT_END_OF_INPUT
+        if (closed || ended) return C.RESULT_END_OF_INPUT
 
         val existing = currentBuffer
         if (existing != null && currentOffset < existing.size) {
@@ -90,6 +102,7 @@ class SabrDataSource(
         }
 
         while (true) {
+            if (closed || !opened) return C.RESULT_END_OF_INPUT
             val err = fatalError.get()
             if (err != null) throw IOException("SABR audio stream failed", err)
 
@@ -101,7 +114,7 @@ class SabrDataSource(
             }
 
             if (entry == null) {
-                if (!opened) return C.RESULT_END_OF_INPUT
+                if (closed || !opened) return C.RESULT_END_OF_INPUT
                 continue
             }
 
@@ -139,14 +152,18 @@ class SabrDataSource(
     override fun getUri(): Uri? = uri
 
     override fun close() {
+        val wasOpened = opened
+        closed = true
+        opened = false
         uri = null
         collectorJob?.cancel()
         collectorJob = null
         queue.clear()
+        // Immediately wake any ExoPlayer loader thread waiting in queue.poll(...).
+        queue.offer(QueueEntry.EndOfStream)
         currentBuffer = null
         currentOffset = 0
-        if (opened) {
-            opened = false
+        if (wasOpened) {
             transferEnded()
         }
         streamScope.cancel()

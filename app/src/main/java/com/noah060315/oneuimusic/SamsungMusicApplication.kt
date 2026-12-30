@@ -18,6 +18,7 @@ import com.noah060315.oneuimusic.data.NetworkMonitor
 import com.noah060315.oneuimusic.data.UserPreferencesRepository
 import com.noah060315.oneuimusic.player.AudioRouteMonitor
 import com.noah060315.oneuimusic.player.MusicPlayerController
+import com.noah060315.oneuimusic.player.PlaybackEngineBridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -42,10 +43,18 @@ class AppContainer(context: Context) {
     )
 
     init {
-        // Warm up stream extraction in background only when internet is available.
+        PlaybackEngineBridge.mediaHttpClient = musicRepository.mediaOkHttpClient
+        // Warm up stream extraction in background only when internet is available, and re-warm on reconnect.
         applicationScope.launch(Dispatchers.IO) {
-            if (networkMonitor.isOnline.value) {
+            var wasOnline = networkMonitor.isOnline.value
+            if (wasOnline) {
                 musicRepository.prewarm()
+            }
+            networkMonitor.isOnline.collect { online ->
+                if (online && !wasOnline) {
+                    musicRepository.onNetworkReconnected()
+                }
+                wasOnline = online
             }
         }
     }

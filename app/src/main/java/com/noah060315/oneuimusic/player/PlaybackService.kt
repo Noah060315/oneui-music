@@ -17,8 +17,10 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
@@ -37,7 +39,11 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.metrolist.innertubex.extraction.PlayableStream
 import com.noah060315.oneuimusic.MainActivity
 import com.noah060315.oneuimusic.SamsungMusicApplication
+import com.noah060315.oneuimusic.data.Ipv4PreferredDns
 import com.noah060315.oneuimusic.data.model.Track
+import okhttp3.ConnectionPool
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 
 /**
  * In-process bridge exposing the active Media3 [ExoPlayer] hosted inside [PlaybackService]
@@ -48,6 +54,21 @@ object PlaybackEngineBridge {
     @Volatile
     var exoPlayer: ExoPlayer? = null
         internal set
+
+    @Volatile
+    var mediaHttpClient: OkHttpClient? = null
+
+    private val fallbackMediaHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .dns(Ipv4PreferredDns())
+            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    @Volatile
+    var isTrackTransitioning: Boolean = false
 
     @Volatile
     var hasActiveTrack: Boolean = false
@@ -67,6 +88,8 @@ object PlaybackEngineBridge {
     var onIsPlayingChanged: ((Boolean) -> Unit)? = null
     var onBufferingChanged: ((Boolean) -> Unit)? = null
 
+    private fun resolveMediaOkHttpClient(): OkHttpClient = mediaHttpClient ?: fallbackMediaHttpClient
+
     fun updateActiveTrack(hasTrack: Boolean) {
         hasActiveTrack = hasTrack
         onActiveTrackChanged?.invoke(hasTrack)
@@ -75,6 +98,13 @@ object PlaybackEngineBridge {
     fun updateLikedState(liked: Boolean) {
         isCurrentTrackLiked = liked
         onLikeStateChanged?.invoke(liked)
+    }
+
+    @OptIn(UnstableApi::class)
+    fun stopCurrent(player: ExoPlayer) {
+        isTrackTransitioning = true
+        player.playWhenReady = false
+        player.stop()
     }
 
     @OptIn(UnstableApi::class)
@@ -101,6 +131,7 @@ object PlaybackEngineBridge {
 
         val factory = DefaultDataSource.Factory(context.applicationContext)
         val source = ProgressiveMediaSource.Factory(factory).createMediaSource(item)
+        isTrackTransitioning = false
         player.setMediaSource(source, startPositionMs)
         player.prepare()
         player.playWhenReady = true
@@ -127,10 +158,23 @@ object PlaybackEngineBridge {
                     .setUri(playable.audioUrl)
                     .setMediaMetadata(metadata)
                     .build()
-                val factory = DefaultHttpDataSource.Factory()
-                    .setAllowCrossProtocolRedirects(true)
+                val httpFactory = OkHttpDataSource.Factory(resolveMediaOkHttpClient())
                     .setDefaultRequestProperties(playable.stream.headers)
-                ProgressiveMediaSource.Factory(factory).createMediaSource(item)
+                val contentLength = playable.stream.contentLengthBytes
+                val dataSourceFactory: DataSource.Factory = if (contentLength != null && contentLength > 0L) {
+                    ChunkedHttpDataSource.Factory(
+                        upstreamFactory = httpFactory,
+                        totalContentLength = contentLength,
+                        chunkSizeBytes = playable.stream.rangeChunkSizeBytes
+                            .takeIf { it > 0L }
+                            ?: ChunkedHttpDataSource.DEFAULT_CHUNK_SIZE_BYTES,
+                    )
+                } else {
+                    httpFactory
+                }
+                ProgressiveMediaSource.Factory(dataSourceFactory)
+                    .setContinueLoadingCheckIntervalBytes(PROGRESSIVE_LOAD_CHECK_INTERVAL_BYTES)
+                    .createMediaSource(item)
             }
             is PlayableStream.Hls -> {
                 val item = MediaItem.Builder()
@@ -138,8 +182,7 @@ object PlaybackEngineBridge {
                     .setUri(playable.url)
                     .setMediaMetadata(metadata)
                     .build()
-                val factory = DefaultHttpDataSource.Factory()
-                    .setAllowCrossProtocolRedirects(true)
+                val factory = OkHttpDataSource.Factory(resolveMediaOkHttpClient())
                     .setDefaultRequestProperties(playable.stream.headers)
                 HlsMediaSource.Factory(factory).createMediaSource(item)
             }
@@ -154,14 +197,19 @@ object PlaybackEngineBridge {
                     playbackPositionMs = { player.currentPosition.coerceAtLeast(0L) },
                     startMs = startPositionMs,
                 )
-                ProgressiveMediaSource.Factory(factory).createMediaSource(item)
+                ProgressiveMediaSource.Factory(factory)
+                    .setContinueLoadingCheckIntervalBytes(PROGRESSIVE_LOAD_CHECK_INTERVAL_BYTES)
+                    .createMediaSource(item)
             }
         }
 
+        isTrackTransitioning = false
         player.setMediaSource(source, startPositionMs)
         player.prepare()
         player.playWhenReady = true
     }
+
+    private const val PROGRESSIVE_LOAD_CHECK_INTERVAL_BYTES = 65_536
 }
 
 /**
@@ -222,6 +270,16 @@ private class QueueAwareForwardingPlayer(player: ExoPlayer) : ForwardingPlayer(p
             return true
         }
         return super.isCommandAvailable(command)
+    }
+
+    override fun play() {
+        if (PlaybackEngineBridge.isTrackTransitioning) return
+        super.play()
+    }
+
+    override fun setPlayWhenReady(playWhenReady: Boolean) {
+        if (playWhenReady && PlaybackEngineBridge.isTrackTransitioning) return
+        super.setPlayWhenReady(playWhenReady)
     }
 
     override fun hasNextMediaItem(): Boolean = hasTrack()
@@ -345,7 +403,14 @@ class PlaybackService : MediaSessionService() {
             .setSpatializationBehavior(C.SPATIALIZATION_BEHAVIOR_AUTO)
             .build()
 
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15_000, 50_000, 500, 1_500)
+            .setBufferDurationsMsForStreaming(15_000, 50_000, 500, 1_500)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
         val player = ExoPlayer.Builder(this, renderersFactory)
+            .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .build()

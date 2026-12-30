@@ -6,10 +6,18 @@ import android.webkit.CookieManager
 import com.metrolist.innertubex.InnerTube
 import com.metrolist.innertubex.InnerTubeLogger
 import com.metrolist.innertubex.InnerTubeLogLevel
+import com.metrolist.innertubex.cipher.PlayerConfigRepository
+import com.metrolist.innertubex.cipher.RemotePlayerConfigStore
+import com.metrolist.innertubex.cipher.YouTubeCipherService
 import com.metrolist.innertubex.extraction.AudioQuality
 import com.metrolist.innertubex.extraction.ContentHints
+import com.metrolist.innertubex.extraction.ExtractedStream
+import com.metrolist.innertubex.extraction.InnerTubeExtractor
 import com.metrolist.innertubex.extraction.PlayableStream
+import com.metrolist.innertubex.extraction.StreamDiagnostics
+import com.metrolist.innertubex.extraction.StreamResolveException
 import com.metrolist.innertubex.extraction.YouTubeStreams
+import com.metrolist.innertubex.extraction.YtConfigParserImpl
 import com.metrolist.innertubex.extraction.potoken.WebViewTokenProvider
 import com.metrolist.innertubex.models.YouTubeClient
 import com.metrolist.innertubex.models.response.AccountMenuResponse
@@ -55,26 +63,48 @@ import com.noah060315.oneuimusic.data.model.TimedLyricLine
 import com.noah060315.oneuimusic.data.model.Track
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.compression.ContentEncoding
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import okhttp3.Cache
+import okhttp3.ConnectionPool
+import okhttp3.OkHttpClient
+import java.io.File
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Wraps `InnerTube` + `YouTubeStreams` (with `WebViewTokenProvider`) for all YouTube Music
- * browse, search, lyrics, queue, authenticated library, account mutations, and audio stream calls.
- * Never logs cookies, auth values, PO tokens, signed URLs, or media titles.
+ * Wraps `InnerTube` + `InnerTubeExtractor` / `YouTubeStreams` (with `WebViewTokenProvider`) for all
+ * YouTube Music browse, search, lyrics, queue, authenticated library, account mutations, and audio
+ * stream calls. Never logs cookies, auth values, PO tokens, signed URLs, or media titles.
  */
+data class ResolvedPlayableStream(
+    val playable: PlayableStream,
+    val qualityMode: String,
+    val resolutionNote: String? = null,
+)
+
 class InnerTubeMusicRepository(context: Context) {
 
     private val appContext = context.applicationContext
@@ -85,6 +115,7 @@ class InnerTubeMusicRepository(context: Context) {
         encodeDefaults = true
     }
     private val sessionStore = AccountSessionStore(appContext)
+    private val repositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val logger = InnerTubeLogger { event ->
         // Suppress verbose payload logs; keep only non-sensitive warnings/errors.
@@ -95,10 +126,42 @@ class InnerTubeMusicRepository(context: Context) {
         }
     }
 
+    private val sharedConnectionPool = ConnectionPool(10, 5, TimeUnit.MINUTES)
+
+    private val baseOkHttpClient = OkHttpClient.Builder()
+        .dns(Ipv4PreferredDns())
+        .connectionPool(sharedConnectionPool)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    private val apiOkHttpClient = baseOkHttpClient.newBuilder()
+        .cache(Cache(File(appContext.cacheDir, "innertube_http_cache"), 25L * 1024L * 1024L))
+        .build()
+
+    val mediaOkHttpClient: OkHttpClient = baseOkHttpClient.newBuilder()
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
     private val httpClient = HttpClient(OkHttp) {
         expectSuccess = false
+        engine {
+            preconfigured = apiOkHttpClient
+        }
         install(ContentNegotiation) {
             json(json)
+        }
+        install(ContentEncoding) {
+            gzip(0.9f)
+            deflate(0.8f)
+        }
+        install(HttpTimeout) {
+            requestTimeoutMillis = 30_000L
+            connectTimeoutMillis = 15_000L
+            socketTimeoutMillis = 30_000L
         }
     }
 
@@ -107,17 +170,41 @@ class InnerTubeMusicRepository(context: Context) {
     private val tokenProvider = WebViewTokenProvider(
         context = appContext,
         logger = logger,
+        serviceClass = OneUiPoTokenService::class.java,
+    )
+
+    private val playerConfigRepository = PersistentPlayerConfigRepository(appContext)
+    private val remotePlayerConfigStore = RemotePlayerConfigStore(httpClient, playerConfigRepository, logger)
+    private val cipherService = YouTubeCipherService(httpClient, remotePlayerConfigStore, logger)
+    private val configParser = YtConfigParserImpl(httpClient, innerTube, remotePlayerConfigStore, logger, cipherService)
+    private val extractor = InnerTubeExtractor(
+        configParser = configParser,
+        cipherService = cipherService,
+        innerTube = innerTube,
+        tokenProvider = tokenProvider,
+        logger = logger,
     )
 
     val streams: YouTubeStreams = YouTubeStreams(
         innerTube = innerTube,
         tokenProvider = tokenProvider,
         logger = logger,
+        playerConfigs = PlayerConfigRepository.disabled(),
     )
+
+    private val bootstrapInstalled = AtomicBoolean(false)
+    private val prewarmInProgress = AtomicBoolean(false)
+    private val streamCache = StreamResolutionCache<ResolvedPlayableStream>(scope = repositoryScope)
+    private val poTokenCooldown = PoTokenCooldownTracker()
+
+    @Volatile
+    private var lastWarmedSessionKey: String? = null
 
     private var activeSession: AccountSession? = null
     private var cachedHomeChips: List<MoodChip>? = null
-    private var premiumDetectionConclusive: Boolean = false
+
+    @Volatile
+    private var musicMembership: MusicMembership = MusicMembership.UNKNOWN
 
     private val _accountState = MutableStateFlow(AccountState())
     val accountState: StateFlow<AccountState> = _accountState.asStateFlow()
@@ -126,6 +213,7 @@ class InnerTubeMusicRepository(context: Context) {
         val restored = sessionStore.load()
         if (restored != null) {
             activeSession = restored
+            musicMembership = if (restored.isPremium) MusicMembership.PREMIUM else MusicMembership.UNKNOWN
             applySessionToInnerTube(restored)
             _accountState.value = AccountState(
                 isSignedIn = true,
@@ -139,6 +227,19 @@ class InnerTubeMusicRepository(context: Context) {
                     isPremium = restored.isPremium,
                 ),
             )
+        }
+    }
+
+    private suspend fun ensureBootstrapCacheInstalled() {
+        if (bootstrapInstalled.compareAndSet(false, true)) {
+            runCatching {
+                extractor.setPlayerBootstrapCache(
+                    read = { playerConfigRepository.readPlayerBootstrap() },
+                    write = { playerConfigRepository.writePlayerBootstrap(it) },
+                )
+            }.onFailure {
+                bootstrapInstalled.set(false)
+            }
         }
     }
 
@@ -157,13 +258,42 @@ class InnerTubeMusicRepository(context: Context) {
         innerTube.replaceSession(null, null, null, "0", false, null)
     }
 
-    suspend fun prewarm() {
-        withContext(Dispatchers.IO) {
-            runCatching {
-                streams.prewarm(
-                    ContentHints(wantVideo = false).withPremium(activeSession?.isPremium == true),
-                )
+    fun triggerPrewarmAsync(force: Boolean = false) {
+        repositoryScope.launch {
+            prewarm(force = force)
+        }
+    }
+
+    suspend fun prewarm(force: Boolean = false) {
+        if (!prewarmInProgress.compareAndSet(false, true)) return
+        try {
+            withContext(Dispatchers.IO) {
+                ensureBootstrapCacheInstalled()
+                val shouldWarmWebAuth = activeSession?.hasValidAuthCookie == true &&
+                    innerTube.hasSapCookieAuth()
+                val warmKey = "${innerTube.sessionSnapshot().generation}:$shouldWarmWebAuth"
+                if (!force && lastWarmedSessionKey == warmKey) return@withContext
+                lastWarmedSessionKey = warmKey
+                runCatching {
+                    if (shouldWarmWebAuth) {
+                        // Full prewarm (watch config + player cipher + PO token process), never passing withPremium(true).
+                        extractor.prewarm()
+                    } else {
+                        extractor.prewarm(ContentHints(wantVideo = false))
+                    }
+                }.onFailure {
+                    if (lastWarmedSessionKey == warmKey) lastWarmedSessionKey = null
+                }
             }
+        } finally {
+            prewarmInProgress.set(false)
+        }
+    }
+
+    suspend fun onNetworkReconnected() {
+        withContext(Dispatchers.IO) {
+            streamCache.invalidateAll()
+            prewarm(force = false)
         }
     }
 
@@ -237,8 +367,10 @@ class InnerTubeMusicRepository(context: Context) {
                 isPremium = false,
             )
             applySessionToInnerTube(baseFinalSession)
-            premiumDetectionConclusive = false
-            val isPremium = resolvePremiumStatus(menuRawText, fallback = false)
+            musicMembership = MusicMembership.UNKNOWN
+            val resolvedMembership = resolveMembership(menuRawText, fallback = MusicMembership.UNKNOWN)
+            musicMembership = resolvedMembership
+            val isPremium = resolvedMembership == MusicMembership.PREMIUM
             val finalSession = baseFinalSession.copy(isPremium = isPremium)
             activeSession = finalSession
             sessionStore.save(finalSession)
@@ -253,17 +385,23 @@ class InnerTubeMusicRepository(context: Context) {
                 isPremium = isPremium,
             )
             cachedHomeChips = null
+            poTokenCooldown.reset()
+            streamCache.invalidateAll()
             _accountState.value = AccountState(
                 isSignedIn = true,
                 isAuthenticating = false,
                 profile = profile,
                 availableAccounts = accounts,
             )
+            triggerPrewarmAsync(force = true)
             profile
         }.onFailure { err ->
             clearInnerTubeSession()
             activeSession = null
-            premiumDetectionConclusive = false
+            musicMembership = MusicMembership.UNKNOWN
+            poTokenCooldown.reset()
+            lastWarmedSessionKey = null
+            streamCache.invalidateAll()
             _accountState.value = AccountState(
                 isSignedIn = false,
                 isAuthenticating = false,
@@ -290,6 +428,7 @@ class InnerTubeMusicRepository(context: Context) {
             signOut()
             return@withContext
         }
+        val previousMembership = musicMembership
         runCatching {
             val menuResponse = innerTube.accountMenu(YouTubeClient.WEB_REMIX)
             if (menuResponse.status.isSuccess()) {
@@ -304,7 +443,12 @@ class InnerTubeMusicRepository(context: Context) {
                     ?.activeAccountHeaderRenderer
                     ?.toAccountInfo()
                 if (accountInfo != null) {
-                    val isPremium = resolvePremiumStatus(menuRawText, fallback = current.isPremium)
+                    val resolvedMembership = resolveMembership(menuRawText, fallback = musicMembership)
+                    musicMembership = resolvedMembership
+                    if (resolvedMembership != previousMembership) {
+                        streamCache.invalidateAll()
+                    }
+                    val isPremium = resolvedMembership == MusicMembership.PREMIUM
                     val accounts = fetchAvailableAccounts()
                     val updated = current.copy(
                         accountName = accountInfo.name,
@@ -333,14 +477,13 @@ class InnerTubeMusicRepository(context: Context) {
                 }
             }
         }
+        triggerPrewarmAsync(force = false)
         loadAccountLibrary()
     }
 
-    private suspend fun resolvePremiumStatus(menuRawJson: String, fallback: Boolean): Boolean {
-        PremiumAccountDetector.detectFromAccountMenuJson(menuRawJson)?.let {
-            premiumDetectionConclusive = true
-            return it
-        }
+    private suspend fun resolveMembership(menuRawJson: String, fallback: MusicMembership): MusicMembership {
+        val fromMenu = PremiumAccountDetector.parseMembershipFromAccountMenuJson(menuRawJson)
+        if (fromMenu != MusicMembership.UNKNOWN) return fromMenu
         val homeRawJson = runCatching {
             val homeResponse = innerTube.browse(
                 YouTubeClient.WEB_REMIX,
@@ -351,16 +494,14 @@ class InnerTubeMusicRepository(context: Context) {
             )
             if (homeResponse.status.isSuccess()) homeResponse.bodyAsText() else null
         }.getOrNull()
-        PremiumAccountDetector.detectFromHomeJson(homeRawJson)?.let {
-            premiumDetectionConclusive = true
-            return it
+        return when (PremiumAccountDetector.detectFromHomeJson(homeRawJson)) {
+            true -> MusicMembership.PREMIUM
+            false, null -> fallback
         }
-        premiumDetectionConclusive = false
-        return fallback
     }
 
     suspend fun markAccountPremiumConfirmed() {
-        premiumDetectionConclusive = true
+        musicMembership = MusicMembership.PREMIUM
         val current = activeSession ?: return
         if (current.isPremium) return
         val updated = current.copy(isPremium = true)
@@ -387,7 +528,7 @@ class InnerTubeMusicRepository(context: Context) {
                 avatarUrl = MusicMapper.upgradeThumbnail(option.avatarUrl) ?: current.avatarUrl,
             )
             applySessionToInnerTube(updated)
-            premiumDetectionConclusive = false
+            musicMembership = MusicMembership.UNKNOWN
 
             val menuResponse = innerTube.accountMenu(YouTubeClient.WEB_REMIX)
             val menuRawText = if (menuResponse.status.isSuccess()) menuResponse.bodyAsText() else null
@@ -400,11 +541,13 @@ class InnerTubeMusicRepository(context: Context) {
             } else {
                 null
             }
-            val isPremium = if (menuRawText != null) {
-                resolvePremiumStatus(menuRawText, fallback = false)
+            val resolvedMembership = if (menuRawText != null) {
+                resolveMembership(menuRawText, fallback = MusicMembership.UNKNOWN)
             } else {
-                false
+                MusicMembership.UNKNOWN
             }
+            musicMembership = resolvedMembership
+            val isPremium = resolvedMembership == MusicMembership.PREMIUM
 
             val saved = updated.copy(
                 accountName = info?.name ?: updated.accountName,
@@ -416,6 +559,8 @@ class InnerTubeMusicRepository(context: Context) {
             activeSession = saved
             sessionStore.save(saved)
             cachedHomeChips = null
+            poTokenCooldown.reset()
+            streamCache.invalidateAll()
 
             val refreshedAccounts = _accountState.value.availableAccounts.map { acct ->
                 acct.copy(isSelected = acct.id == option.id)
@@ -437,6 +582,7 @@ class InnerTubeMusicRepository(context: Context) {
                     availableAccounts = refreshedAccounts,
                 )
             }
+            triggerPrewarmAsync(force = true)
             profile
         }.onFailure { err ->
             applySessionToInnerTube(current)
@@ -450,8 +596,12 @@ class InnerTubeMusicRepository(context: Context) {
         withContext(Dispatchers.IO) {
             clearInnerTubeSession()
             activeSession = null
-            premiumDetectionConclusive = false
+            musicMembership = MusicMembership.UNKNOWN
             cachedHomeChips = null
+            poTokenCooldown.reset()
+            lastWarmedSessionKey = null
+            streamCache.invalidateAll()
+            runCatching { tokenProvider.invalidateAttestation() }
             sessionStore.clear()
         }
         withContext(Dispatchers.Main.immediate) {
@@ -1168,55 +1318,319 @@ class InnerTubeMusicRepository(context: Context) {
         }.getOrDefault(LyricsState())
     }
 
+    private fun shouldStartTokenless(quality: PreferredAudioQuality): Boolean {
+        val isSignedIn = activeSession?.hasValidAuthCookie == true && innerTube.hasSapCookieAuth()
+        if (!isSignedIn) return true
+        if (quality == PreferredAudioQuality.LOW) return true
+        if (poTokenCooldown.isCoolingDown()) return true
+        // In AUTO mode, known FREE accounts use fast tokenless VISIONOS_0_1.
+        // In explicit HIGH mode, always try authenticated web clients first so a
+        // misclassified or newly upgraded Premium account still gets 256 kbps audio.
+        return quality == PreferredAudioQuality.AUTO && musicMembership == MusicMembership.FREE
+    }
+
+    private fun describeQualityMode(
+        quality: PreferredAudioQuality,
+        isSignedIn: Boolean,
+    ): String {
+        val qualityLabel = quality.name.lowercase().replaceFirstChar { it.uppercase() }
+        val membershipLabel = when {
+            !isSignedIn -> "Signed out"
+            musicMembership == MusicMembership.PREMIUM -> "Premium"
+            musicMembership == MusicMembership.FREE -> "Free"
+            else -> "Unknown"
+        }
+        return "$qualityLabel • $membershipLabel"
+    }
+
+    private fun summarizeAttempts(diagnostics: StreamDiagnostics?): String? {
+        val summary = diagnostics?.attempts
+            ?.filterNot { it.outcome.startsWith("selection:") }
+            ?.takeLast(4)
+            ?.joinToString(", ") { "${it.clientName}(${it.outcome})" }
+            ?.take(140)
+        return summary?.takeIf { it.isNotBlank() }
+    }
+
+    private fun isTokenlessFallbackStream(playable: PlayableStream): Boolean =
+        playable.stream.profileId in TOKENLESS_AUDIO_PROFILES ||
+            playable.stream.profileId.substringBefore("__") == "VISIONOS_0_1"
+
+    private fun currentStreamSessionKey(): String =
+        "${innerTube.sessionSnapshot().generation}:${musicMembership.name}:${poTokenCooldown.isCoolingDown()}"
+
+    suspend fun prepareForQualityReload(
+        videoId: String,
+        quality: PreferredAudioQuality,
+    ) {
+        streamCache.invalidateVideo(videoId)
+        if (quality != PreferredAudioQuality.LOW) {
+            val wasCoolingDown = poTokenCooldown.isCoolingDown()
+            poTokenCooldown.reset()
+            if (wasCoolingDown) {
+                runCatching { tokenProvider.invalidateAttestation() }
+                lastWarmedSessionKey = null
+                triggerPrewarmAsync(force = true)
+            }
+        }
+    }
+
     suspend fun resolveStream(
         videoId: String,
         quality: PreferredAudioQuality,
         excludedClients: Set<String> = emptySet(),
-    ): PlayableStream = withContext(Dispatchers.IO) {
-        val isSignedIn = activeSession?.hasValidAuthCookie == true
-        val isPremiumAccount = activeSession?.isPremium == true
-        val mappedQuality = when (quality) {
-            PreferredAudioQuality.AUTO -> if (isPremiumAccount) AudioQuality.HIGH else AudioQuality.AUTO
-            PreferredAudioQuality.HIGH -> AudioQuality.HIGH
-            PreferredAudioQuality.LOW -> AudioQuality.LOW
-        }
-        val shouldTryPremium = isSignedIn &&
-            mappedQuality == AudioQuality.HIGH &&
-            (isPremiumAccount || !premiumDetectionConclusive)
-
-        if (shouldTryPremium) {
-            val premiumResult = runCatching {
-                streams.resolve(
-                    videoId = videoId,
-                    hints = ContentHints(wantVideo = false).withPremium(true),
-                    audioQuality = AudioQuality.HIGH,
-                    excludedClients = excludedClients,
-                )
-            }.getOrNull()
-            if (premiumResult != null) {
-                val bitrateKbps = premiumResult.stream.bitrate?.div(1000)?.takeIf { it > 0 }
-                if (PremiumAccountDetector.isPremiumStreamFormat(premiumResult.stream.itag, bitrateKbps)) {
-                    markAccountPremiumConfirmed()
-                } else if (!isPremiumAccount) {
-                    premiumDetectionConclusive = true
-                }
-                return@withContext premiumResult
-            }
-            if (!isPremiumAccount) {
-                premiumDetectionConclusive = true
-            }
-        }
-        streams.resolve(
+    ): ResolvedPlayableStream = withContext(Dispatchers.IO) {
+        ensureBootstrapCacheInstalled()
+        val wantsAuthenticated = !shouldStartTokenless(quality)
+        val key = StreamCacheKey(
             videoId = videoId,
-            hints = ContentHints(wantVideo = false),
-            audioQuality = mappedQuality,
+            quality = quality,
+            sessionKey = currentStreamSessionKey(),
             excludedClients = excludedClients,
+        )
+        streamCache.getOrResolve(
+            key = key,
+            isPreload = false,
+            expiresAtMs = { it.playable.stream.expiresAt?.toEpochMilliseconds() },
+            shouldCache = { !wantsAuthenticated || !isTokenlessFallbackStream(it.playable) },
+            resolve = { resolveStreamUncached(videoId, quality, excludedClients) },
+        )
+    }
+
+    suspend fun preResolveStream(
+        videoId: String,
+        quality: PreferredAudioQuality,
+    ) {
+        withContext(Dispatchers.IO) {
+            try {
+                ensureBootstrapCacheInstalled()
+                val wantsAuthenticated = !shouldStartTokenless(quality)
+                val key = StreamCacheKey(
+                    videoId = videoId,
+                    quality = quality,
+                    sessionKey = currentStreamSessionKey(),
+                    excludedClients = emptySet(),
+                )
+                streamCache.getOrResolve(
+                    key = key,
+                    isPreload = true,
+                    expiresAtMs = { it.playable.stream.expiresAt?.toEpochMilliseconds() },
+                    shouldCache = { !wantsAuthenticated || !isTokenlessFallbackStream(it.playable) },
+                    resolve = { resolveStreamUncached(videoId, quality, emptySet()) },
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Best-effort preload; foreground resolve will handle errors if the user actually plays it.
+            }
+        }
+    }
+
+    suspend fun reportStreamFailure(
+        videoId: String,
+        playable: PlayableStream,
+        httpStatusCode: Int?,
+    ) {
+        streamCache.invalidateVideo(videoId)
+        val isTokenizedRejection = httpStatusCode == 403 &&
+            playable.stream.profileId.endsWith("__po")
+        if (isTokenizedRejection) {
+            poTokenCooldown.recordFailure()
+            runCatching { tokenProvider.invalidateAttestation() }
+            repositoryScope.launch {
+                runCatching { cipherService.refreshAfterStreamRejection() }
+            }
+        }
+    }
+
+    private suspend fun runExtract(
+        videoId: String,
+        hints: ContentHints,
+        excludedClients: Set<String>,
+        audioQuality: AudioQuality,
+    ): Result<ExtractedStream?> = try {
+        Result.success(
+            extractor.extract(
+                videoId = videoId,
+                hints = hints,
+                excludedClients = excludedClients,
+                audioQuality = audioQuality,
+            ),
+        )
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (err: Exception) {
+        Result.failure(err)
+    }
+
+    private suspend fun resolveStreamUncached(
+        videoId: String,
+        quality: PreferredAudioQuality,
+        excludedClients: Set<String>,
+    ): ResolvedPlayableStream {
+        val isSignedIn = activeSession?.hasValidAuthCookie == true && innerTube.hasSapCookieAuth()
+        val startsTokenless = shouldStartTokenless(quality)
+        val qualityMode = describeQualityMode(quality, isSignedIn)
+        val mappedQuality = when (quality) {
+            PreferredAudioQuality.LOW -> AudioQuality.LOW
+            PreferredAudioQuality.HIGH -> AudioQuality.HIGH
+            PreferredAudioQuality.AUTO -> if (!startsTokenless) AudioQuality.HIGH else AudioQuality.AUTO
+        }
+
+        var fallbackNote: String? = null
+        if (!startsTokenless) {
+            val preferredExclusions = excludedClients + CUTOFF_PROFILES + TOKENLESS_AUDIO_PROFILES
+            var preferredTimedOut = true
+            var lastPreferredError: Throwable? = null
+            val preferredExtracted = withTimeoutOrNull(PREFERRED_CLIENT_TIMEOUT_MS) {
+                val result = coroutineScope {
+                    val direct: Deferred<Result<ExtractedStream?>> = async {
+                        runExtract(videoId, ContentHints(wantVideo = false), preferredExclusions, mappedQuality)
+                    }
+                    var sabr: Deferred<Result<ExtractedStream?>>? = null
+                    try {
+                        val fastDirect = withTimeoutOrNull(DIRECT_AUDIO_TIMEOUT_MS) { direct.await() }
+                        if (fastDirect != null) {
+                            if (fastDirect.isSuccess) {
+                                fastDirect.getOrNull()?.let { return@coroutineScope it }
+                            } else {
+                                lastPreferredError = fastDirect.exceptionOrNull()
+                            }
+                        }
+                        sabr = async {
+                            runExtract(
+                                videoId,
+                                ContentHints(wantVideo = false, sabrFirst = true),
+                                preferredExclusions,
+                                mappedQuality,
+                            )
+                        }
+                        val pending = mutableListOf<Deferred<Result<ExtractedStream?>>>()
+                        if (fastDirect == null) pending.add(direct)
+                        pending.add(sabr)
+                        while (pending.isNotEmpty()) {
+                            val (done, outcome) = select {
+                                pending.forEach { candidate ->
+                                    candidate.onAwait { candidate to it }
+                                }
+                            }
+                            pending.remove(done)
+                            if (outcome.isSuccess) {
+                                outcome.getOrNull()?.let { return@coroutineScope it }
+                            } else {
+                                outcome.exceptionOrNull()?.let { lastPreferredError = it }
+                            }
+                        }
+                        null
+                    } finally {
+                        direct.cancel()
+                        sabr?.cancel()
+                    }
+                }
+                preferredTimedOut = false
+                result
+            }
+            if (preferredExtracted != null) {
+                poTokenCooldown.recordSuccess()
+                val playable = streams.playable(preferredExtracted)
+                val bitrateKbps = playable.stream.bitrate?.div(1000)?.takeIf { it > 0 }
+                if (PremiumAccountDetector.isPremiumStreamFormat(playable.stream.itag, bitrateKbps)) {
+                    markAccountPremiumConfirmed()
+                }
+                return ResolvedPlayableStream(
+                    playable = playable,
+                    qualityMode = qualityMode,
+                    resolutionNote = null,
+                )
+            }
+            fallbackNote = if (preferredTimedOut) {
+                "Preferred timed out (20s)"
+            } else {
+                val err = lastPreferredError
+                val summary = (err as? StreamResolveException)?.diagnostics?.let(::summarizeAttempts)
+                    ?: err?.let { it::class.simpleName }
+                if (!summary.isNullOrBlank()) {
+                    "Preferred failed: $summary"
+                } else {
+                    "Preferred returned no stream"
+                }
+            }
+            // Preferred clients timed out or returned no stream; force PO token warm-up in the background.
+            triggerPrewarmAsync(force = true)
+        } else {
+            fallbackNote = when {
+                !isSignedIn -> "Signed out (tokenless)"
+                quality == PreferredAudioQuality.LOW -> "Low quality (tokenless)"
+                poTokenCooldown.isCoolingDown() -> "PO token cooldown active"
+                else -> "Free account in Auto (tokenless)"
+            }
+        }
+
+        val fallbackExclusions = excludedClients + CUTOFF_PROFILES
+        var primaryFailure: StreamResolveException? = null
+        val fallbackExtracted = try {
+            extractor.extract(
+                videoId = videoId,
+                hints = ContentHints(wantVideo = false),
+                excludedClients = fallbackExclusions,
+                audioQuality = mappedQuality,
+            )
+        } catch (err: StreamResolveException) {
+            primaryFailure = err
+            null
+        }
+
+        val resolvedExtracted = fallbackExtracted ?: run {
+            val failure = primaryFailure
+            val worthRetrying = failure == null ||
+                failure.reason == StreamResolveException.Reason.UNAVAILABLE ||
+                failure.reason == StreamResolveException.Reason.NO_PLAYABLE_STREAM
+            val lastResortExcluded = fallbackExclusions.any { it.substringBefore("__") == LAST_RESORT_CLIENT }
+            if (worthRetrying && !lastResortExcluded) {
+                runCatching {
+                    extractor.extract(
+                        videoId = videoId,
+                        hints = ContentHints(wantVideo = false, playbackClientOverrideId = LAST_RESORT_CLIENT),
+                        excludedClients = fallbackExclusions,
+                        audioQuality = mappedQuality,
+                    )
+                }.getOrNull()
+            } else {
+                null
+            }
+        } ?: throw (
+            primaryFailure ?: StreamResolveException(
+                StreamResolveException.Reason.NO_PLAYABLE_STREAM,
+                "No playable stream",
+            )
+        )
+
+        val fallbackResult = streams.playable(resolvedExtracted)
+        val fallbackBitrateKbps = fallbackResult.stream.bitrate?.div(1000)?.takeIf { it > 0 }
+        if (isSignedIn && PremiumAccountDetector.isPremiumStreamFormat(fallbackResult.stream.itag, fallbackBitrateKbps)) {
+            markAccountPremiumConfirmed()
+        }
+        return ResolvedPlayableStream(
+            playable = fallbackResult,
+            qualityMode = qualityMode,
+            resolutionNote = fallbackNote,
         )
     }
 
     suspend fun close() {
+        runCatching { streamCache.invalidateAll() }
+        repositoryScope.cancel()
+        runCatching { cipherService.dispose() }
         runCatching { streams.close() }
         runCatching { innerTube.close() }
         runCatching { httpClient.close() }
+    }
+
+    private companion object {
+        val CUTOFF_PROFILES = setOf("VISIONOS_SABR__nopo")
+        val TOKENLESS_AUDIO_PROFILES = setOf("VISIONOS_0_1__nopo", "VISIONOS_0_1")
+        const val LAST_RESORT_CLIENT = "MWEB_SABR"
+        const val DIRECT_AUDIO_TIMEOUT_MS = 5_000L
+        const val PREFERRED_CLIENT_TIMEOUT_MS = 20_000L
     }
 }

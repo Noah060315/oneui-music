@@ -297,6 +297,9 @@ fun NowPlayingSheet(
                     streamInfo.itag?.let { SongInfoRow("Stream itag", "$it") }
                     streamInfo.mimeType?.let { SongInfoRow("MIME type", it) }
                     streamInfo.clientName?.let { SongInfoRow("Client", it) }
+                    streamInfo.profileId?.let { SongInfoRow("Profile", it) }
+                    streamInfo.qualityMode?.let { SongInfoRow("Quality mode", it) }
+                    streamInfo.resolutionNote?.let { SongInfoRow("Routing", it) }
 
                     // Output hardware path
                     SongInfoSectionHeader("Audio output")
@@ -446,6 +449,7 @@ fun NowPlayingSheet(
                 topScrimExtra = 0.36f,
                 fluidBottomProgress = 1f,
                 showFrostedTexture = true,
+                useSamsungBlur = true,
                 modifier = Modifier.fillMaxSize(),
             )
         }

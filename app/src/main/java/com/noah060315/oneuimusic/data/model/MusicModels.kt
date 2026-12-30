@@ -73,6 +73,10 @@ data class HeroBannerSlide(
     val query: String? = null,
     val thumbnailUrl: String? = null,
     val tracks: List<MediaCardItem> = emptyList(),
+    val kicker: String = "",
+    val footerTitle: String = "",
+    val footerSubtitle: String = "",
+    val featuredItem: MediaCardItem? = null,
 )
 
 @Serializable
@@ -339,6 +343,9 @@ data class AudioStreamInfo(
     val protocol: String? = null,
     val sourceLabel: String = "",
     val clientName: String? = null,
+    val profileId: String? = null,
+    val qualityMode: String? = null,
+    val resolutionNote: String? = null,
 )
 
 enum class RepeatMode {

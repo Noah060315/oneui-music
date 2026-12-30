@@ -184,8 +184,8 @@ object MusicMapper {
     }
 
     /**
-     * Builds up to 5 featured Home hero carousel slides, each holding 3 song rows (when available)
-     * with blurred cover art background and direct play buttons.
+     * Builds up to 5 distinct featured Home spotlight cards sourced from YouTube Music API
+     * sections (Most Listened, Recommended Playlist, Trending, Featured Album, and Quick Picks).
      */
     fun buildHeroBanners(
         quickPicks: List<MediaCardItem>,
@@ -193,31 +193,164 @@ object MusicMapper {
         mixedForYou: List<MediaCardItem>,
         extraSections: List<FeedSection>,
     ): List<HeroBannerSlide> {
-        val allItems = quickPicks + listenAgain + mixedForYou + extraSections.flatMap { it.items }
-        val songs = allItems
-            .filter { it.kind == MediaKind.SONG && !it.videoId.isNullOrBlank() }
-            .distinctBy { it.videoId ?: it.id }
-        val candidates = if (songs.size >= 3) {
-            songs
-        } else {
-            (songs + allItems.filter { !it.thumbnailUrl.isNullOrBlank() })
-                .distinctBy { it.videoId ?: it.id }
-        }
-        if (candidates.isEmpty()) return emptyList()
+        data class SpotlightCandidate(
+            val item: MediaCardItem,
+            val kicker: String,
+            val footerSubtitle: String,
+            val sectionContext: List<MediaCardItem>,
+        )
 
-        return candidates
-            .chunked(3)
-            .take(5)
-            .mapIndexed { idx, chunk ->
-                HeroBannerSlide(
-                    id = "hero_slide_$idx",
-                    title = heroSlideTitles.getOrElse(idx) { "Featured ${idx + 1}" },
-                    subtitle = if (chunk.size == 1) "1 song" else "${chunk.size} songs",
-                    accentColors = heroSlidePalettes[idx % heroSlidePalettes.size],
-                    thumbnailUrl = chunk.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
-                    tracks = chunk,
+        val candidates = mutableListOf<SpotlightCandidate>()
+
+        fun sectionQueue(item: MediaCardItem, source: List<MediaCardItem>): List<MediaCardItem> =
+            if (item.kind == MediaKind.SONG) {
+                (listOf(item) + source.filter { it.kind == MediaKind.SONG && !it.videoId.isNullOrBlank() && it.id != item.id })
+                    .distinctBy { it.videoId ?: it.id }
+                    .take(10)
+            } else {
+                listOf(item)
+            }
+
+        // 1. Most Listened (top item from Listen again)
+        (listenAgain.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }
+            ?: listenAgain.firstOrNull())
+            ?.let { item ->
+                val role = when (item.kind) {
+                    MediaKind.ALBUM -> "Top Album"
+                    MediaKind.PLAYLIST -> "Listen Again"
+                    MediaKind.ARTIST -> "Top Artist"
+                    MediaKind.SONG -> "Listen Again"
+                }
+                candidates += SpotlightCandidate(
+                    item = item,
+                    kicker = "MOST LISTENED",
+                    footerSubtitle = role,
+                    sectionContext = sectionQueue(item, listenAgain + quickPicks),
                 )
             }
+
+        // 2. Recommended Playlist (from Mixed for you or any playlist section)
+        val playlistSources = mixedForYou + extraSections.flatMap { it.items }.filter { it.kind == MediaKind.PLAYLIST }
+        val topPlaylist = playlistSources.firstOrNull { it.kind == MediaKind.PLAYLIST && !it.thumbnailUrl.isNullOrBlank() }
+            ?: mixedForYou.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }
+            ?: playlistSources.firstOrNull()
+        if (topPlaylist != null) {
+            candidates += SpotlightCandidate(
+                item = topPlaylist,
+                kicker = "RECOMMENDED PLAYLIST",
+                footerSubtitle = "Playlist",
+                sectionContext = sectionQueue(topPlaylist, mixedForYou),
+            )
+        }
+
+        // 3. Trending / Charts / Popular highlights
+        val trendingSection = extraSections.firstOrNull { section ->
+            val t = section.title
+            t.contains("trend", ignoreCase = true) ||
+                t.contains("chart", ignoreCase = true) ||
+                t.contains("popular", ignoreCase = true) ||
+                t.contains("top", ignoreCase = true)
+        }
+        val trendingItem = trendingSection?.items?.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }
+            ?: trendingSection?.items?.firstOrNull()
+        if (trendingItem != null && trendingSection != null) {
+            val shortSection = trendingSection.title.trim().take(20)
+            candidates += SpotlightCandidate(
+                item = trendingItem,
+                kicker = "TRENDING",
+                footerSubtitle = shortSection.ifBlank { "Trending" },
+                sectionContext = sectionQueue(trendingItem, trendingSection.items),
+            )
+        }
+
+        // 4. Featured Album
+        val allPool = extraSections.flatMap { it.items } + listenAgain + mixedForYou
+        val topAlbum = allPool.firstOrNull { it.kind == MediaKind.ALBUM && !it.thumbnailUrl.isNullOrBlank() }
+            ?: allPool.firstOrNull { it.kind == MediaKind.ALBUM }
+        if (topAlbum != null) {
+            candidates += SpotlightCandidate(
+                item = topAlbum,
+                kicker = "FEATURED ALBUM",
+                footerSubtitle = "Album",
+                sectionContext = sectionQueue(topAlbum, allPool),
+            )
+        }
+
+        // 5. Fill remaining slots up to 5 from Quick picks, remaining Listen again, Mixed, and extra sections
+        quickPicks.forEach { item ->
+            candidates += SpotlightCandidate(
+                item = item,
+                kicker = "QUICK PICK",
+                footerSubtitle = if (item.kind == MediaKind.SONG) "For you" else item.kind.name.lowercase().replaceFirstChar { it.uppercase() },
+                sectionContext = sectionQueue(item, quickPicks),
+            )
+        }
+        listenAgain.drop(1).forEach { item ->
+            candidates += SpotlightCandidate(
+                item = item,
+                kicker = "MOST LISTENED",
+                footerSubtitle = "Listen Again",
+                sectionContext = sectionQueue(item, listenAgain),
+            )
+        }
+        mixedForYou.drop(1).forEach { item ->
+            candidates += SpotlightCandidate(
+                item = item,
+                kicker = "RECOMMENDED PLAYLIST",
+                footerSubtitle = "Playlist",
+                sectionContext = sectionQueue(item, mixedForYou),
+            )
+        }
+        extraSections.forEach { section ->
+            val kicker = section.title.trim().uppercase().take(22).ifBlank { "FOR YOU" }
+            section.items.forEach { item ->
+                candidates += SpotlightCandidate(
+                    item = item,
+                    kicker = kicker,
+                    footerSubtitle = section.title.trim().take(22).ifBlank { "Recommended" },
+                    sectionContext = sectionQueue(item, section.items),
+                )
+            }
+        }
+
+        // Prefer items with cover artwork first, deduplicating by canonical media key
+        val ordered = candidates.filter { !it.item.thumbnailUrl.isNullOrBlank() } +
+            candidates.filter { it.item.thumbnailUrl.isNullOrBlank() }
+
+        val seenKeys = mutableSetOf<String>()
+        val selected = mutableListOf<SpotlightCandidate>()
+        for (candidate in ordered) {
+            val key = candidate.item.videoId
+                ?: candidate.item.playlistId
+                ?: candidate.item.browseId
+                ?: candidate.item.id
+            if (seenKeys.add(key)) {
+                selected += candidate
+                if (selected.size == 5) break
+            }
+        }
+        if (selected.isEmpty()) return emptyList()
+
+        return selected.mapIndexed { idx, entry ->
+            val item = entry.item
+            val fallbackKindLabel = item.kind.name.lowercase().replaceFirstChar { it.uppercase() }
+            val primarySubtitle = item.subtitle.ifBlank { fallbackKindLabel }
+            val footerTitle = item.subtitle.substringBefore(" •").trim().ifBlank { item.title }
+            HeroBannerSlide(
+                id = "hero_slide_$idx",
+                title = item.title,
+                subtitle = primarySubtitle,
+                accentColors = heroSlidePalettes[idx % heroSlidePalettes.size],
+                browseId = item.browseId,
+                query = item.fallbackSearchQuery ?: item.title,
+                thumbnailUrl = item.thumbnailUrl,
+                tracks = entry.sectionContext,
+                kicker = entry.kicker,
+                footerTitle = footerTitle,
+                footerSubtitle = entry.footerSubtitle,
+                featuredItem = item,
+            )
+        }
     }
 
     /**

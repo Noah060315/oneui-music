@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,11 +62,14 @@ import com.noah060315.oneuimusic.data.LocalMusicRepository
 import com.noah060315.oneuimusic.data.model.MediaKind
 import com.noah060315.oneuimusic.ui.components.ArtworkCard
 import com.noah060315.oneuimusic.ui.components.HomeRowOrderSheet
+import com.noah060315.oneuimusic.ui.components.LocalSamsungBlurConfig
+import com.noah060315.oneuimusic.ui.components.LocalSamsungBlurStatusCallback
 import com.noah060315.oneuimusic.ui.components.MainTab
 import com.noah060315.oneuimusic.ui.components.MiniPlayerMetrics
 import com.noah060315.oneuimusic.ui.components.NativeBlurredCoverBackdrop
 import com.noah060315.oneuimusic.ui.components.OneUiFloatingBottomNav
 import com.noah060315.oneuimusic.ui.components.OneUiMiniPlayer
+import com.noah060315.oneuimusic.ui.components.SamsungBlurApi
 import com.noah060315.oneuimusic.ui.screens.DetailScreen
 import com.noah060315.oneuimusic.ui.screens.DiscoverScreen
 import com.noah060315.oneuimusic.ui.screens.HomeScreen
@@ -73,6 +77,7 @@ import com.noah060315.oneuimusic.ui.screens.MenuScreen
 import com.noah060315.oneuimusic.ui.screens.NowPlayingMetrics
 import com.noah060315.oneuimusic.ui.screens.NowPlayingSheet
 import com.noah060315.oneuimusic.ui.screens.SearchScreen
+import com.noah060315.oneuimusic.ui.screens.SettingsScreen
 import com.noah060315.oneuimusic.ui.screens.WebViewLoginScreen
 import com.noah060315.oneuimusic.ui.theme.OneUiMotion
 import com.noah060315.oneuimusic.ui.theme.OneUiShapes
@@ -92,6 +97,7 @@ fun MainScreen(
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val isSearchOpen by viewModel.isSearchOpen.collectAsStateWithLifecycle()
     val isLoginOpen by viewModel.isLoginOpen.collectAsStateWithLifecycle()
+    val isSettingsOpen by viewModel.isSettingsOpen.collectAsStateWithLifecycle()
     val isNowPlayingOpen by viewModel.isNowPlayingOpen.collectAsStateWithLifecycle()
     val homeState by viewModel.homeState.collectAsStateWithLifecycle()
     val discoverState by viewModel.discoverState.collectAsStateWithLifecycle()
@@ -105,6 +111,7 @@ fun MainScreen(
     val isRowOrderSheetOpen by viewModel.isRowOrderSheetOpen.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val localLibraryState by viewModel.localLibraryState.collectAsStateWithLifecycle()
+    var blurStatus by remember { mutableStateOf(SamsungBlurApi.initialStatus()) }
 
     var pendingOpenOffline by remember { mutableStateOf(false) }
     val audioPermissionLauncher = rememberLauncherForActivityResult(
@@ -124,31 +131,50 @@ fun MainScreen(
     }
 
     BackHandler(
-        enabled = isNowPlayingOpen || isLoginOpen || detailState.isVisible || isSearchOpen || selectedTab != MainTab.HOME,
+        enabled = isNowPlayingOpen || isLoginOpen || detailState.isVisible || isSearchOpen || isSettingsOpen || selectedTab != MainTab.HOME,
     ) {
         when {
             isNowPlayingOpen -> viewModel.closeNowPlaying()
             isLoginOpen -> viewModel.closeLogin()
             detailState.isVisible -> viewModel.closeDetail()
             isSearchOpen -> viewModel.closeSearch()
+            isSettingsOpen -> viewModel.closeSettings()
             selectedTab != MainTab.HOME -> viewModel.selectTab(MainTab.HOME)
         }
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.background),
+    CompositionLocalProvider(
+        LocalSamsungBlurConfig provides preferences.blurConfig,
+        LocalSamsungBlurStatusCallback provides { blurStatus = it },
     ) {
-        // Active Top-Level Screen or Overlay
-        when {
-            isLoginOpen -> WebViewLoginScreen(
-                isAuthenticating = accountState.isAuthenticating,
-                errorMessage = accountState.errorMessage,
-                onSignedIn = viewModel::onGoogleSignedIn,
-                onBackClick = viewModel::closeLogin,
-            )
-            detailState.isVisible -> {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(colors.background),
+        ) {
+            // Active Top-Level Screen or Overlay
+            when {
+                isLoginOpen -> WebViewLoginScreen(
+                    isAuthenticating = accountState.isAuthenticating,
+                    errorMessage = accountState.errorMessage,
+                    onSignedIn = viewModel::onGoogleSignedIn,
+                    onBackClick = viewModel::closeLogin,
+                )
+                isSettingsOpen -> SettingsScreen(
+                    preferences = preferences,
+                    accountState = accountState,
+                    currentTrack = playerState.currentTrack,
+                    blurStatus = blurStatus,
+                    onBackClick = viewModel::closeSettings,
+                    onSelectTheme = viewModel::setThemeMode,
+                    onSelectAudioQuality = viewModel::setAudioQuality,
+                    onToggleSongVersionsOnly = viewModel::setSongVersionsOnly,
+                    onOpenHomeRowOrder = viewModel::openRowOrderSheet,
+                    onUpdateBlurConfig = viewModel::setBlurConfig,
+                    onResetBlurConfig = viewModel::resetBlurConfig,
+                    onPrewarmClick = viewModel::prewarmEngine,
+                )
+                detailState.isVisible -> {
                 val detailId = detailState.data?.id?.removePrefix("VL")
                 val playbackPlaylistId = detailId?.takeIf {
                     detailState.data?.kind == MediaKind.PLAYLIST &&
@@ -249,12 +275,7 @@ fun MainScreen(
                         onOpenOfflineLibrary = openOfflineLibraryWithPermission,
                         onOpenLibraryCard = viewModel::onCardClick,
                         onCreatePlaylist = { title -> viewModel.createPlaylist(title) },
-                        onSelectTheme = viewModel::setThemeMode,
-                        onSelectAudioQuality = viewModel::setAudioQuality,
-                        onToggleSongVersionsOnly = viewModel::setSongVersionsOnly,
-                        onOpenHomeRowOrder = viewModel::openRowOrderSheet,
-                        onPrewarmClick = viewModel::prewarmEngine,
-                        onPlayTrack = viewModel::playTrack,
+                        onOpenSettings = viewModel::openSettings,
                     )
                 }
             }
@@ -457,6 +478,9 @@ fun MainScreen(
                         topScrimExtra = topScrimExtra,
                         fluidBottomProgress = p,
                         showFrostedTexture = true,
+                        blurConfig = preferences.blurConfig,
+                        cornerRadius = sheetCorner,
+                        useSamsungBlur = true,
                         modifier = Modifier.fillMaxSize(),
                     )
 
@@ -651,6 +675,7 @@ fun MainScreen(
                 onResetOrder = viewModel::resetHomeRowOrder,
                 onDismiss = viewModel::closeRowOrderSheet,
             )
+        }
         }
     }
 }

@@ -28,6 +28,7 @@ import com.noah060315.oneuimusic.data.model.Track
 import com.noah060315.oneuimusic.player.MusicPlayerController
 import com.noah060315.oneuimusic.player.PlayerUiState
 import com.noah060315.oneuimusic.ui.components.MainTab
+import com.noah060315.oneuimusic.ui.components.SamsungBlurConfig
 import com.noah060315.oneuimusic.ui.theme.ThemeMode
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -87,13 +88,16 @@ class MainViewModel(
 
     private fun normalizeHomeFeed(raw: HomeFeedData): HomeFeedData {
         val chips = MusicMapper.ensureForYouFirst(raw.chips)
-        val banners = raw.banners.ifEmpty {
+        val hasSpotlightBanners = raw.banners.any { it.featuredItem != null && it.kicker.isNotBlank() }
+        val banners = if (raw.banners.isEmpty() || !hasSpotlightBanners) {
             MusicMapper.buildHeroBanners(
                 quickPicks = raw.quickPicks,
                 listenAgain = raw.listenAgain,
                 mixedForYou = raw.mixedForYou,
                 extraSections = raw.extraSections,
-            )
+            ).ifEmpty { raw.banners }
+        } else {
+            raw.banners
         }
         return raw.copy(chips = chips, banners = banners)
     }
@@ -149,6 +153,9 @@ class MainViewModel(
 
     private val _isRowOrderSheetOpen = MutableStateFlow(false)
     val isRowOrderSheetOpen: StateFlow<Boolean> = _isRowOrderSheetOpen.asStateFlow()
+
+    private val _isSettingsOpen = MutableStateFlow(false)
+    val isSettingsOpen: StateFlow<Boolean> = _isSettingsOpen.asStateFlow()
 
     private var searchJob: Job? = null
     private var statusJob: Job? = null
@@ -206,6 +213,7 @@ class MainViewModel(
         _selectedTab.value = tab
         _isSearchOpen.value = false
         _isLoginOpen.value = false
+        _isSettingsOpen.value = false
         _detailState.update { it.copy(isVisible = false) }
         if (tab == MainTab.DISCOVER && !discoverLoaded) {
             loadDiscover()
@@ -215,6 +223,7 @@ class MainViewModel(
     fun openLogin() {
         _isNowPlayingOpen.value = false
         _isSearchOpen.value = false
+        _isSettingsOpen.value = false
         _detailState.update { it.copy(isVisible = false) }
         _isLoginOpen.value = true
     }
@@ -502,6 +511,7 @@ class MainViewModel(
     fun openSearch(initialQuery: String? = null) {
         _isSearchOpen.value = true
         _isLoginOpen.value = false
+        _isSettingsOpen.value = false
         _detailState.update { it.copy(isVisible = false) }
         if (!initialQuery.isNullOrBlank()) {
             _searchState.update { it.copy(query = initialQuery) }
@@ -618,11 +628,21 @@ class MainViewModel(
     }
 
     fun onBannerClick(banner: HeroBannerSlide) {
-        if (banner.tracks.isNotEmpty()) {
-            playCard(banner.tracks.first(), banner.tracks)
-        } else {
-            val q = banner.query ?: banner.title
-            openSearch(initialQuery = q)
+        val featured = banner.featuredItem
+        when {
+            featured != null && featured.kind == MediaKind.SONG -> {
+                playCard(featured, banner.tracks.ifEmpty { listOf(featured) })
+            }
+            featured != null -> {
+                onCardClick(featured)
+            }
+            banner.tracks.isNotEmpty() -> {
+                playCard(banner.tracks.first(), banner.tracks)
+            }
+            else -> {
+                val q = banner.query ?: banner.title
+                openSearch(initialQuery = q)
+            }
         }
     }
 
@@ -893,6 +913,31 @@ class MainViewModel(
             )
             preferencesRepository.setHomeRowOrder(defaultKeys)
             showStatus("Home row order reset")
+        }
+    }
+
+    fun openSettings() {
+        _isNowPlayingOpen.value = false
+        _isSearchOpen.value = false
+        _isLoginOpen.value = false
+        _detailState.update { it.copy(isVisible = false) }
+        _isSettingsOpen.value = true
+    }
+
+    fun closeSettings() {
+        _isSettingsOpen.value = false
+    }
+
+    fun setBlurConfig(config: SamsungBlurConfig) {
+        viewModelScope.launch {
+            preferencesRepository.setBlurConfig(config)
+        }
+    }
+
+    fun resetBlurConfig() {
+        viewModelScope.launch {
+            preferencesRepository.setBlurConfig(SamsungBlurConfig())
+            showStatus("Blur & glass reset to default")
         }
     }
 

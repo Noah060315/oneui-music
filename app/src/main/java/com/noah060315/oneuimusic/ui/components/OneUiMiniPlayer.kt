@@ -122,6 +122,8 @@ fun OneUiMiniPlayer(
                 bottomScrimExtra = 0f,
                 fluidBottomProgress = 0f,
                 showFrostedTexture = true,
+                cornerRadius = MiniPlayerMetrics.CornerRadius,
+                useSamsungBlur = true,
                 modifier = Modifier.fillMaxSize(),
             )
         }
