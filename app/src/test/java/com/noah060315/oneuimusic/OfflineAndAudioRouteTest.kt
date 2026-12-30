@@ -25,24 +25,21 @@ class OfflineAndAudioRouteTest {
             isAtmosCapable = true,
             isSamsungDevice = true,
         )
-        assertEquals("Dolby Atmos • Galaxy Buds", route.activePathBadge)
-        assertTrue(route.decoderSummary.contains("System decoder"))
-        assertTrue(route.decoderSummary.contains("Samsung audio path"))
-        assertTrue(route.decoderSummary.contains("Direct multichannel • Atmos"))
-
+        assertEquals("", route.activePathBadge)
+        assertEquals("", route.decoderSummary)
         assertEquals(
-            "Dolby Atmos • Galaxy Buds • FLAC",
+            "FLAC",
             AudioRouteClassifier.combineFormatBadge("FLAC", route),
         )
         assertEquals(
-            "Dolby Atmos • Galaxy Buds",
-            AudioRouteClassifier.combineFormatBadge("Dolby Atmos", route),
+            "ATMOS",
+            AudioRouteClassifier.combineFormatBadge("ATMOS", route),
         )
     }
 
     @Test
     fun mapsLocalAudioMimeTypesAndExtensions() {
-        assertEquals("Dolby Atmos", LocalAudioFormatMapper.qualityLabelForMimeType("audio/eac3-joc"))
+        assertEquals("ATMOS", LocalAudioFormatMapper.qualityLabelForMimeType("audio/eac3-joc"))
         assertEquals("FLAC", LocalAudioFormatMapper.qualityLabelForMimeType("audio/flac"))
         assertEquals("ALAC", LocalAudioFormatMapper.qualityLabelForMimeType(null, "track.alac"))
         assertEquals("AAC", LocalAudioFormatMapper.qualityLabelForMimeType("audio/mp4"))

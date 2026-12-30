@@ -50,4 +50,18 @@ class CoverColorExtractorTest {
         assertEquals(1f, emptyPalette.secondary.alpha, 0.001f)
         assertEquals(1f, emptyPalette.highlight.alpha, 0.001f)
     }
+
+    @Test
+    fun extractsVibrantGoldFromDarkAccentedCover() {
+        val pixels = IntArray(200) { idx ->
+            if (idx < 176) 0xFF040405.toInt() else 0xFFD4A24E.toInt() // mostly black + warm gold spikes
+        }
+        val palette = extractThreeCoverColors(pixels, "All The Stars")
+        assertTrue(palette.primary.red > palette.primary.blue)
+        assertTrue(palette.primary.red >= 0.62f)
+        val maxChannel = maxOf(palette.primary.red, palette.primary.green, palette.primary.blue)
+        val minChannel = minOf(palette.primary.red, palette.primary.green, palette.primary.blue)
+        val saturation = (maxChannel - minChannel) / maxChannel
+        assertTrue("Expected vibrant saturation, got $saturation", saturation >= 0.58f)
+    }
 }

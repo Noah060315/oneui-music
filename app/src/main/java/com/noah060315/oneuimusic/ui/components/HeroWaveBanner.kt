@@ -2,7 +2,6 @@ package com.noah060315.oneuimusic.ui.components
 
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,11 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
@@ -35,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.noah060315.oneuimusic.R
 import com.noah060315.oneuimusic.data.model.HeroBannerSlide
 import com.noah060315.oneuimusic.data.model.MediaCardItem
 import com.noah060315.oneuimusic.ui.theme.OneUiMotion
@@ -56,6 +51,7 @@ fun HeroWaveBanner(
     currentPlayingTrackId: String? = null,
     isPlaying: Boolean = false,
     onPlayTrackCard: (MediaCardItem, List<MediaCardItem>) -> Unit = { _, _ -> },
+    onLongPressCard: (MediaCardItem) -> Unit = {},
 ) {
     if (banners.isEmpty()) return
 
@@ -69,7 +65,7 @@ fun HeroWaveBanner(
                 val next = (pagerState.currentPage + 1) % banners.size
                 pagerState.animateScrollToPage(
                     page = next,
-                    animationSpec = tween(durationMillis = 480, easing = OneUiMotion.SineInOut80),
+                    animationSpec = tween(durationMillis = 480, easing = OneUiMotion.StandardEasing),
                 )
             }
         }
@@ -88,28 +84,38 @@ fun HeroWaveBanner(
             targetItem?.videoId != null &&
             targetItem.videoId == currentPlayingTrackId
 
+        val displayFooterTitle = slide.footerTitle.trim().takeIf { footer ->
+            footer.isNotBlank() &&
+                !footer.equals(slide.subtitle.trim(), ignoreCase = true) &&
+                !footer.equals(slide.title.trim(), ignoreCase = true)
+        }.orEmpty()
+        val displayFooterSubtitle = slide.footerSubtitle.trim().takeIf { footerSub ->
+            footerSub.isNotBlank() &&
+                !footerSub.equals(slide.subtitle.trim(), ignoreCase = true) &&
+                !footerSub.equals(slide.title.trim(), ignoreCase = true) &&
+                !footerSub.equals(displayFooterTitle, ignoreCase = true)
+        }.orEmpty()
+
+        val palette = rememberAdaptivePalette(artUrl, animDurationMs = 450)
+        val playBg = if (isSlidePlaying) {
+            com.noah060315.oneuimusic.ui.theme.OneUiTokens.ActivePlayingBlue
+        } else {
+            Color.White.copy(alpha = 0.24f)
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(166.dp)
                 .clip(OneUiShapes.Banner)
-                .border(
-                    width = 0.85.dp,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0.28f),
-                            Color.White.copy(alpha = 0.08f),
-                        ),
-                    ),
-                    shape = OneUiShapes.Banner,
-                )
-                .oneUiRecoilClickable(
-                    scaleDown = OneUiMotion.RecoilCardScale,
+                .oneUiDirectionalPress(
+                    scaleDown = 0.96f,
                     shape = OneUiShapes.Banner,
                     onClick = { onBannerClick(slide) },
+                    onLongClick = { targetItem?.let(onLongPressCard) },
                 ),
         ) {
-            // Heavily blurred cover art + clearly visible frosted-glass grain texture
+            // Adaptive deep vibrant diagonal gradient + blurred cover art frosted texture
             NativeBlurredCoverBackdrop(
                 imageUrl = artUrl,
                 title = slide.title,
@@ -123,6 +129,19 @@ fun HeroWaveBanner(
                 modifier = Modifier.fillMaxSize(),
             )
 
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(
+                                palette.primaryDeep.copy(alpha = 0.65f),
+                                palette.secondaryDeep.copy(alpha = 0.72f),
+                            ),
+                        ),
+                    ),
+            )
+
             // Soft diagonal frosted glass sheen
             Box(
                 modifier = Modifier
@@ -130,9 +149,9 @@ fun HeroWaveBanner(
                     .background(
                         Brush.linearGradient(
                             colors = listOf(
-                                Color.White.copy(alpha = 0.12f),
+                                Color.White.copy(alpha = 0.10f),
                                 Color.Transparent,
-                                Color.Black.copy(alpha = 0.18f),
+                                Color.Black.copy(alpha = 0.16f),
                             ),
                         ),
                     ),
@@ -145,20 +164,14 @@ fun HeroWaveBanner(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
-                    modifier = Modifier
-                        .size(126.dp)
-                        .border(
-                            width = 0.6.dp,
-                            color = Color.White.copy(alpha = 0.22f),
-                            shape = RoundedCornerShape(18.dp),
-                        ),
+                    modifier = Modifier.size(126.dp),
                 ) {
                     ArtworkCard(
                         imageUrl = artUrl,
                         title = slide.title,
                         size = 126.dp,
                         shape = RoundedCornerShape(18.dp),
-                        labelSize = 14.sp,
+                        tier = ArtworkTier.LARGE,
                     )
                 }
 
@@ -174,30 +187,32 @@ fun HeroWaveBanner(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
+                        OneUiText(
                             text = slide.kicker.ifBlank { "FEATURED" }.uppercase(),
                             color = Color.White.copy(alpha = 0.78f),
-                            fontSize = 11.sp,
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 1.1.sp,
+                            letterSpacing = 0.55.sp,
+                            softWrap = false,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
                         if (banners.size > 1) {
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                             Box(
                                 modifier = Modifier
                                     .clip(OneUiShapes.Pill)
                                     .background(Color(0x52000000))
-                                    .border(0.5.dp, Color.White.copy(alpha = 0.18f), OneUiShapes.Pill)
-                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
                             ) {
-                                Text(
+                                OneUiText(
                                     text = "${pageIndex + 1}/${banners.size}",
                                     color = Color.White.copy(alpha = 0.90f),
-                                    fontSize = 10.5.sp,
+                                    fontSize = 10.sp,
                                     fontWeight = FontWeight.Medium,
+                                    softWrap = false,
+                                    maxLines = 1,
                                 )
                             }
                         }
@@ -205,7 +220,7 @@ fun HeroWaveBanner(
 
                     Spacer(modifier = Modifier.height(3.dp))
 
-                    Text(
+                    OneUiText(
                         text = slide.title,
                         color = Color.White,
                         fontSize = 18.5.sp,
@@ -217,7 +232,7 @@ fun HeroWaveBanner(
 
                     Spacer(modifier = Modifier.height(2.dp))
 
-                    Text(
+                    OneUiText(
                         text = slide.subtitle,
                         color = Color.White.copy(alpha = 0.84f),
                         fontSize = 13.sp,
@@ -233,17 +248,19 @@ fun HeroWaveBanner(
                         verticalAlignment = Alignment.Bottom,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = slide.footerTitle.ifBlank { slide.subtitle },
-                                color = Color.White,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (slide.footerSubtitle.isNotBlank()) {
-                                Text(
-                                    text = slide.footerSubtitle,
+                            if (displayFooterTitle.isNotEmpty()) {
+                                OneUiText(
+                                    text = displayFooterTitle,
+                                    color = Color.White,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (displayFooterSubtitle.isNotEmpty()) {
+                                OneUiText(
+                                    text = displayFooterSubtitle,
                                     color = Color.White.copy(alpha = 0.72f),
                                     fontSize = 11.5.sp,
                                     maxLines = 1,
@@ -258,9 +275,8 @@ fun HeroWaveBanner(
                             modifier = Modifier
                                 .size(width = 48.dp, height = 34.dp)
                                 .clip(OneUiShapes.Pill)
-                                .border(0.8.dp, Color.White.copy(alpha = 0.34f), OneUiShapes.Pill)
-                                .oneUiRecoilClickable(
-                                    scaleDown = OneUiMotion.RecoilButtonScale,
+                                .oneUiDirectionalPress(
+                                    scaleDown = 0.94f,
                                     shape = OneUiShapes.Pill,
                                     onClick = {
                                         if (targetItem != null) {
@@ -273,14 +289,18 @@ fun HeroWaveBanner(
                                         }
                                     },
                                 )
-                                .background(Color.White.copy(alpha = 0.24f), OneUiShapes.Pill),
+                                .background(playBg, OneUiShapes.Pill),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                imageVector = if (isSlidePlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            OneUiIcon(
+                                resId = if (isSlidePlaying) {
+                                    R.drawable.ic_oui_control_pause
+                                } else {
+                                    R.drawable.ic_oui_control_play
+                                },
                                 contentDescription = if (isSlidePlaying) "Pause ${slide.title}" else "Play ${slide.title}",
                                 tint = Color.White,
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(19.dp),
                             )
                         }
                     }

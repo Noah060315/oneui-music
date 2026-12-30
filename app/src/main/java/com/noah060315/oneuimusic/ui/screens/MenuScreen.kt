@@ -1,5 +1,6 @@
 package com.noah060315.oneuimusic.ui.screens
 
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -13,40 +14,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.AccountCircle
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.People
-import androidx.compose.material.icons.rounded.PhoneAndroid
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.SwitchAccount
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -58,7 +40,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -72,6 +53,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.noah060315.oneuimusic.R
 import com.noah060315.oneuimusic.data.LocalLibraryState
 import com.noah060315.oneuimusic.data.UserPreferences
 import com.noah060315.oneuimusic.data.model.AccountOption
@@ -79,9 +61,17 @@ import com.noah060315.oneuimusic.data.model.AccountState
 import com.noah060315.oneuimusic.data.model.MediaCardItem
 import com.noah060315.oneuimusic.ui.components.ArtworkCache
 import com.noah060315.oneuimusic.ui.components.ArtworkCard
+import com.noah060315.oneuimusic.ui.components.ArtworkTier
+import com.noah060315.oneuimusic.ui.components.OneUiDialog
 import com.noah060315.oneuimusic.ui.components.OneUiGroupedCard
+import com.noah060315.oneuimusic.ui.components.OneUiIcon
 import com.noah060315.oneuimusic.ui.components.OneUiInsetDivider
+import com.noah060315.oneuimusic.ui.components.OneUiLoadingIndicator
+import com.noah060315.oneuimusic.ui.components.OneUiText
+import com.noah060315.oneuimusic.ui.components.OneUiTextField
+import com.noah060315.oneuimusic.ui.components.oneUiDirectionalPress
 import com.noah060315.oneuimusic.ui.components.oneUiRecoilClickable
+import com.noah060315.oneuimusic.ui.components.rememberOneUiBottomContentPadding
 import com.noah060315.oneuimusic.ui.theme.OneUiMotion
 import com.noah060315.oneuimusic.ui.theme.OneUiShapes
 import com.noah060315.oneuimusic.ui.theme.OneUiSpacing
@@ -92,10 +82,10 @@ private val ViewingAreaHeight = 196.dp
 private val CollapsedHeaderHeight = 56.dp
 
 /**
- * Menu screen redesigned around Samsung's official One UI design principles:
- * - Upper **Viewing Area** with centered large title & glanceable subtitle that smoothly collapses
+ * Menu screen designed around Samsung's One UI principles:
+ * - Upper Viewing Area with centered large title & glanceable subtitle that smoothly collapses
  *   into a compact pinned app bar as the user scrolls.
- * - Lower **Interaction Area** organized into distinct rounded **Focus Blocks** (`26.dp` cards)
+ * - Lower Interaction Area organized into distinct rounded Focus Blocks (26dp cards)
  *   for Account and Library, with a right-aligned One UI settings gear opening [SettingsScreen].
  */
 @Composable
@@ -103,6 +93,7 @@ fun MenuScreen(
     preferences: UserPreferences,
     accountState: AccountState,
     localLibraryState: LocalLibraryState = LocalLibraryState(),
+    hasMiniPlayer: Boolean = false,
     onSignInClick: () -> Unit,
     onSignOutClick: () -> Unit,
     onSwitchAccount: (AccountOption) -> Unit,
@@ -111,6 +102,7 @@ fun MenuScreen(
     onOpenHistory: () -> Unit,
     onOpenOfflineLibrary: () -> Unit = {},
     onOpenLibraryCard: (MediaCardItem) -> Unit,
+    onCardLongPress: (MediaCardItem) -> Unit = {},
     onCreatePlaylist: (String) -> Unit,
     onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -118,6 +110,10 @@ fun MenuScreen(
     val colors = OneUiTheme.colors
     val density = LocalDensity.current
     val listState = rememberLazyListState()
+    val bottomPadding = rememberOneUiBottomContentPadding(
+        showBottomNav = true,
+        hasMiniPlayer = hasMiniPlayer,
+    )
 
     var showPlaylists by remember { mutableStateOf(false) }
     var showAlbums by remember { mutableStateOf(false) }
@@ -138,100 +134,87 @@ fun MenuScreen(
     }
 
     if (showCreatePlaylistDialog) {
-        AlertDialog(
+        OneUiDialog(
             onDismissRequest = { showCreatePlaylistDialog = false },
-            containerColor = colors.surface,
-            title = { Text("New playlist", color = colors.onSurfaceHighest) },
-            text = {
-                OutlinedTextField(
-                    value = newPlaylistName,
-                    onValueChange = { newPlaylistName = it },
-                    singleLine = true,
-                    label = { Text("Playlist title") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+            title = "New playlist",
+            confirmText = "Create",
+            confirmEnabled = newPlaylistName.trim().isNotEmpty(),
+            onConfirm = {
+                onCreatePlaylist(newPlaylistName.trim())
+                newPlaylistName = ""
+                showCreatePlaylistDialog = false
             },
-            confirmButton = {
-                TextButton(
-                    enabled = newPlaylistName.trim().isNotEmpty(),
-                    onClick = {
-                        onCreatePlaylist(newPlaylistName.trim())
-                        newPlaylistName = ""
-                        showCreatePlaylistDialog = false
-                    },
-                ) { Text("Create", color = colors.primaryHigh) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCreatePlaylistDialog = false }) {
-                    Text("Cancel", color = colors.onSurfaceLow)
-                }
-            },
-        )
+            dismissText = "Cancel",
+            onDismissAction = { showCreatePlaylistDialog = false },
+        ) {
+            OneUiTextField(
+                value = newPlaylistName,
+                onValueChange = { newPlaylistName = it },
+                placeholder = "Playlist title",
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 
     if (showAccountSwitcher) {
-        AlertDialog(
+        OneUiDialog(
             onDismissRequest = { showAccountSwitcher = false },
-            containerColor = colors.surface,
-            title = { Text("Switch account", color = colors.onSurfaceHighest) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    accountState.availableAccounts.forEach { option ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(OneUiShapes.MiniThumb)
-                                .oneUiRecoilClickable(
-                                    scaleDown = OneUiMotion.RecoilListScale,
-                                    shape = OneUiShapes.MiniThumb,
-                                    onClick = {
-                                        showAccountSwitcher = false
-                                        onSwitchAccount(option)
-                                    },
-                                )
-                                .padding(horizontal = 8.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            AccountAvatar(avatarUrl = option.avatarUrl, size = 38.dp)
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = option.name,
-                                    color = colors.onSurfaceHighest,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.Medium,
+            title = "Switch account",
+            confirmText = "Close",
+            onConfirm = { showAccountSwitcher = false },
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                accountState.availableAccounts.forEach { option ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(OneUiShapes.MiniThumb)
+                            .oneUiRecoilClickable(
+                                scaleDown = OneUiMotion.RecoilListScale,
+                                shape = OneUiShapes.MiniThumb,
+                                onClick = {
+                                    showAccountSwitcher = false
+                                    onSwitchAccount(option)
+                                },
+                            )
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        AccountAvatar(avatarUrl = option.avatarUrl, size = 38.dp)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            OneUiText(
+                                text = option.name,
+                                color = colors.onSurfaceHighest,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val sub = option.channelHandle ?: option.byline
+                            if (!sub.isNullOrBlank()) {
+                                OneUiText(
+                                    text = sub,
+                                    color = colors.onSurfaceLowest,
+                                    fontSize = 12.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                val sub = option.channelHandle ?: option.byline
-                                if (!sub.isNullOrBlank()) {
-                                    Text(
-                                        text = sub,
-                                        color = colors.onSurfaceLowest,
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
                             }
-                            if (option.isSelected) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = "Active account",
-                                    tint = colors.primaryHigh,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
+                        }
+                        if (option.isSelected) {
+                            OneUiIcon(
+                                resId = R.drawable.ic_oui_selected,
+                                contentDescription = "Active account",
+                                tint = colors.primaryHigh,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showAccountSwitcher = false }) {
-                    Text("Close", color = colors.primaryHigh)
-                }
-            },
-        )
+            }
+        }
     }
 
     val library = accountState.library
@@ -253,10 +236,10 @@ fun MenuScreen(
             contentPadding = PaddingValues(
                 start = OneUiSpacing.ScreenHorizontal,
                 end = OneUiSpacing.ScreenHorizontal,
-                bottom = OneUiSpacing.BottomListClearance,
+                bottom = bottomPadding,
             ),
         ) {
-            // 1. One UI Viewing Area (spacious centered large header for comfortable glanceability)
+            // 1. One UI Viewing Area
             item(key = "menu_viewing_area") {
                 val viewingAlpha = (1f - collapseProgress * 1.45f).coerceIn(0f, 1f)
                 val viewingShift = collapseProgress * 28f
@@ -275,7 +258,7 @@ fun MenuScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier.padding(horizontal = 24.dp),
                     ) {
-                        Text(
+                        OneUiText(
                             text = "Menu",
                             color = colors.onSurfaceHighest,
                             fontSize = 36.sp,
@@ -284,7 +267,7 @@ fun MenuScreen(
                             textAlign = TextAlign.Center,
                         )
                         Spacer(modifier = Modifier.height(6.dp))
-                        Text(
+                        OneUiText(
                             text = if (accountState.isSignedIn) {
                                 accountState.profile?.name ?: "YouTube Music connected"
                             } else {
@@ -309,7 +292,7 @@ fun MenuScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
+                    OneUiText(
                         text = "Account",
                         color = colors.onSurfaceLowest,
                         fontSize = 13.sp,
@@ -327,8 +310,10 @@ fun MenuScreen(
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        OneUiSettingsGearIcon(
-                            color = colors.onSurfaceHigh,
+                        OneUiIcon(
+                            resId = R.drawable.ic_oui_settings_outline,
+                            contentDescription = "Settings",
+                            tint = colors.onSurfaceHigh,
                             modifier = Modifier.size(23.dp),
                         )
                     }
@@ -342,21 +327,21 @@ fun MenuScreen(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 OneUiIconBadge(
-                                    icon = Icons.Rounded.AccountCircle,
+                                    iconRes = R.drawable.ic_oui_contact_outline,
                                     tint = colors.primaryHigh,
                                     size = 44.dp,
-                                    iconSize = 28.dp,
+                                    iconSize = 26.dp,
                                 )
                                 Spacer(modifier = Modifier.width(14.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
+                                    OneUiText(
                                         text = "YouTube Music",
                                         color = colors.onSurfaceHighest,
                                         fontSize = 16.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
+                                    OneUiText(
                                         text = "Sync songs, playlists, and history",
                                         color = colors.onSurfaceLowest,
                                         fontSize = 13.sp,
@@ -377,7 +362,7 @@ fun MenuScreen(
                                     .background(colors.primary, OneUiShapes.Pill),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text(
+                                OneUiText(
                                     text = "Sign in",
                                     color = Color.White,
                                     fontSize = 15.sp,
@@ -396,50 +381,54 @@ fun MenuScreen(
                             AccountAvatar(avatarUrl = profile?.avatarUrl, size = 48.dp)
                             Spacer(modifier = Modifier.width(14.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = profile?.name ?: "YouTube Music",
-                                        color = colors.onSurfaceHighest,
-                                        fontSize = 16.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
+                                OneUiText(
+                                    text = profile?.name ?: "YouTube Music",
+                                    color = colors.onSurfaceHighest,
+                                    fontSize = 16.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val subtitle = profile?.channelHandle
+                                    ?: profile?.email
+                                    ?: "Connected"
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OneUiText(
+                                        text = subtitle,
+                                        color = colors.primaryHigh,
+                                        fontSize = 13.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false),
                                     )
                                     if (isPremium) {
-                                        Spacer(modifier = Modifier.width(8.dp))
                                         Box(
                                             modifier = Modifier
                                                 .background(colors.primary.copy(alpha = 0.18f), OneUiShapes.Pill)
                                                 .padding(horizontal = 8.dp, vertical = 2.dp),
                                         ) {
-                                            Text(
+                                            OneUiText(
                                                 text = "Premium",
                                                 color = colors.primaryHigh,
                                                 fontSize = 10.5.sp,
                                                 fontWeight = FontWeight.SemiBold,
+                                                softWrap = false,
                                                 maxLines = 1,
                                             )
                                         }
                                     }
                                 }
-                                val subtitle = profile?.channelHandle
-                                    ?: profile?.email
-                                    ?: "Connected"
-                                Text(
-                                    text = subtitle,
-                                    color = colors.primaryHigh,
-                                    fontSize = 13.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
                             }
                             if (library.isLoading || accountState.isAuthenticating) {
                                 Box(
                                     modifier = Modifier.size(48.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    CircularProgressIndicator(
+                                    OneUiLoadingIndicator(
                                         color = colors.primaryHigh,
                                         strokeWidth = 2.dp,
                                         modifier = Modifier.size(20.dp),
@@ -457,8 +446,8 @@ fun MenuScreen(
                                         ),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Refresh,
+                                    OneUiIcon(
+                                        resId = R.drawable.ic_oui_refresh,
                                         contentDescription = "Refresh library",
                                         tint = colors.onSurfaceLow,
                                         modifier = Modifier.size(22.dp),
@@ -470,7 +459,7 @@ fun MenuScreen(
                         if (accountState.availableAccounts.size > 1) {
                             OneUiInsetDivider(startInset = OneUiDividerInset)
                             OneUiSettingsRow(
-                                icon = Icons.Rounded.SwitchAccount,
+                                iconRes = R.drawable.ic_oui_accounts_backup,
                                 iconTint = colors.primaryHigh,
                                 title = "Switch account",
                                 subtitle = "${accountState.availableAccounts.size} available",
@@ -481,7 +470,7 @@ fun MenuScreen(
 
                         OneUiInsetDivider(startInset = OneUiDividerInset)
                         OneUiSettingsRow(
-                            icon = Icons.AutoMirrored.Rounded.Logout,
+                            iconRes = R.drawable.ic_oui_leave,
                             iconTint = colors.functionalRed,
                             title = "Sign out",
                             subtitle = "Remove session from this device",
@@ -493,7 +482,7 @@ fun MenuScreen(
                 Spacer(modifier = Modifier.height(20.dp))
             }
 
-            // 3. Focus Block: Library (Quick-Access One UI Tiles + Expandable Lists)
+            // 3. Focus Block: Library
             item(key = "library_group") {
                 OneUiFocusBlockHeader(
                     if (accountState.isSignedIn) "YouTube Music library" else "Library",
@@ -503,7 +492,7 @@ fun MenuScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     OneUiQuickLibraryTile(
-                        icon = Icons.Rounded.Favorite,
+                        iconRes = R.drawable.ic_oui_heart,
                         iconTint = colors.functionalRed,
                         title = "Liked songs",
                         countLabel = "$likedCount saved",
@@ -511,7 +500,7 @@ fun MenuScreen(
                         modifier = Modifier.weight(1f),
                     )
                     OneUiQuickLibraryTile(
-                        icon = Icons.Rounded.History,
+                        iconRes = R.drawable.ic_oui_recent_outline,
                         iconTint = colors.primaryHigh,
                         title = if (accountState.isSignedIn) "History" else "Recent",
                         countLabel = "$historyCount tracks",
@@ -529,7 +518,7 @@ fun MenuScreen(
                         else -> "${localLibraryState.tracks.size} songs"
                     }
                     OneUiSettingsRow(
-                        icon = Icons.Rounded.PhoneAndroid,
+                        iconRes = R.drawable.ic_oui_phone_outline,
                         iconTint = Color(0xFF28B59B),
                         title = "On this device",
                         subtitle = localSubtitle,
@@ -542,7 +531,6 @@ fun MenuScreen(
                 if (accountState.isSignedIn) {
                     Spacer(modifier = Modifier.height(12.dp))
                     OneUiGroupedCard {
-                        // Playlists expandable row with quick "+" action
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -555,12 +543,12 @@ fun MenuScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             OneUiIconBadge(
-                                icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                                iconRes = R.drawable.ic_oui_list_audio,
                                 tint = colors.primaryHigh,
                             )
                             Spacer(modifier = Modifier.width(14.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
+                                OneUiText(
                                     text = "Playlists",
                                     color = colors.onSurfaceHighest,
                                     fontSize = 15.5.sp,
@@ -568,7 +556,7 @@ fun MenuScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Text(
+                                OneUiText(
                                     text = "${library.playlists.size} playlists",
                                     color = colors.primaryHigh,
                                     fontSize = 12.5.sp,
@@ -585,15 +573,15 @@ fun MenuScreen(
                                     ),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Add,
+                                OneUiIcon(
+                                    resId = R.drawable.ic_oui_add,
                                     contentDescription = "Create playlist",
                                     tint = colors.primaryHigh,
-                                    modifier = Modifier.size(22.dp),
+                                    modifier = Modifier.size(21.dp),
                                 )
                             }
-                            Icon(
-                                imageVector = if (showPlaylists) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            OneUiIcon(
+                                resId = if (showPlaylists) R.drawable.ic_oui_arrow_up else R.drawable.ic_oui_arrow_down,
                                 contentDescription = if (showPlaylists) "Collapse playlists" else "Expand playlists",
                                 tint = colors.muted,
                                 modifier = Modifier
@@ -603,13 +591,19 @@ fun MenuScreen(
                         }
                         AnimatedVisibility(
                             visible = showPlaylists && library.playlists.isNotEmpty(),
-                            enter = fadeIn(tween(180)) + expandVertically(tween(220)),
-                            exit = fadeOut(tween(140)) + shrinkVertically(tween(180)),
+                            enter = fadeIn(tween(180, easing = OneUiMotion.AlphaEasing)) +
+                                expandVertically(tween(220, easing = OneUiMotion.StandardEasing)),
+                            exit = fadeOut(tween(140, easing = OneUiMotion.AlphaEasing)) +
+                                shrinkVertically(tween(180, easing = OneUiMotion.StandardEasing)),
                         ) {
                             Column {
                                 OneUiInsetDivider(startInset = OneUiDividerInset)
                                 library.playlists.forEachIndexed { idx, item ->
-                                    MiniCardListItem(item = item, onClick = { onOpenLibraryCard(item) })
+                                    MiniCardListItem(
+                                        item = item,
+                                        onClick = { onOpenLibraryCard(item) },
+                                        onLongClick = { onCardLongPress(item) },
+                                    )
                                     if (idx < library.playlists.lastIndex) {
                                         OneUiInsetDivider(startInset = 72.dp)
                                     }
@@ -619,23 +613,29 @@ fun MenuScreen(
 
                         OneUiInsetDivider(startInset = OneUiDividerInset)
                         OneUiSettingsRow(
-                            icon = Icons.Rounded.Album,
+                            iconRes = R.drawable.ic_oui_audio_2_outline,
                             iconTint = colors.accentIndigo,
                             title = "Saved albums",
                             subtitle = "${library.albums.size} albums",
                             valueHighlight = true,
-                            trailingIcon = if (showAlbums) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            trailingIconRes = if (showAlbums) R.drawable.ic_oui_arrow_up else R.drawable.ic_oui_arrow_down,
                             onClick = { showAlbums = !showAlbums },
                         )
                         AnimatedVisibility(
                             visible = showAlbums && library.albums.isNotEmpty(),
-                            enter = fadeIn(tween(180)) + expandVertically(tween(220)),
-                            exit = fadeOut(tween(140)) + shrinkVertically(tween(180)),
+                            enter = fadeIn(tween(180, easing = OneUiMotion.AlphaEasing)) +
+                                expandVertically(tween(220, easing = OneUiMotion.StandardEasing)),
+                            exit = fadeOut(tween(140, easing = OneUiMotion.AlphaEasing)) +
+                                shrinkVertically(tween(180, easing = OneUiMotion.StandardEasing)),
                         ) {
                             Column {
                                 OneUiInsetDivider(startInset = OneUiDividerInset)
                                 library.albums.forEachIndexed { idx, item ->
-                                    MiniCardListItem(item = item, onClick = { onOpenLibraryCard(item) })
+                                    MiniCardListItem(
+                                        item = item,
+                                        onClick = { onOpenLibraryCard(item) },
+                                        onLongClick = { onCardLongPress(item) },
+                                    )
                                     if (idx < library.albums.lastIndex) {
                                         OneUiInsetDivider(startInset = 72.dp)
                                     }
@@ -645,23 +645,29 @@ fun MenuScreen(
 
                         OneUiInsetDivider(startInset = OneUiDividerInset)
                         OneUiSettingsRow(
-                            icon = Icons.Rounded.People,
+                            iconRes = R.drawable.ic_oui_group_outline,
                             iconTint = Color(0xFF28B59B),
                             title = "Artists",
                             subtitle = "${library.artists.size} subscribed",
                             valueHighlight = true,
-                            trailingIcon = if (showArtists) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            trailingIconRes = if (showArtists) R.drawable.ic_oui_arrow_up else R.drawable.ic_oui_arrow_down,
                             onClick = { showArtists = !showArtists },
                         )
                         AnimatedVisibility(
                             visible = showArtists && library.artists.isNotEmpty(),
-                            enter = fadeIn(tween(180)) + expandVertically(tween(220)),
-                            exit = fadeOut(tween(140)) + shrinkVertically(tween(180)),
+                            enter = fadeIn(tween(180, easing = OneUiMotion.AlphaEasing)) +
+                                expandVertically(tween(220, easing = OneUiMotion.StandardEasing)),
+                            exit = fadeOut(tween(140, easing = OneUiMotion.AlphaEasing)) +
+                                shrinkVertically(tween(180, easing = OneUiMotion.StandardEasing)),
                         ) {
                             Column {
                                 OneUiInsetDivider(startInset = OneUiDividerInset)
                                 library.artists.forEachIndexed { idx, item ->
-                                    MiniCardListItem(item = item, onClick = { onOpenLibraryCard(item) })
+                                    MiniCardListItem(
+                                        item = item,
+                                        onClick = { onOpenLibraryCard(item) },
+                                        onLongClick = { onCardLongPress(item) },
+                                    )
                                     if (idx < library.artists.lastIndex) {
                                         OneUiInsetDivider(startInset = 72.dp)
                                     }
@@ -672,7 +678,7 @@ fun MenuScreen(
                 }
 
                 if (!library.errorMessage.isNullOrBlank()) {
-                    Text(
+                    OneUiText(
                         text = library.errorMessage,
                         color = colors.functionalRed,
                         fontSize = 12.sp,
@@ -683,6 +689,15 @@ fun MenuScreen(
             }
         }
 
+        // Solid status bar backdrop so scrolling content never bleeds behind system icons
+        Spacer(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .background(colors.background)
+                .windowInsetsTopHeight(WindowInsets.statusBars),
+        )
+
         // Pinned compact One UI App Bar fading in cleanly as the Viewing Area collapses
         val barAlpha = ((collapseProgress - 0.55f) / 0.45f).coerceIn(0f, 1f)
         if (barAlpha > 0.01f) {
@@ -690,7 +705,7 @@ fun MenuScreen(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .background(colors.background.copy(alpha = barAlpha * 0.94f))
+                    .background(colors.background.copy(alpha = barAlpha * 0.96f))
                     .statusBarsPadding()
                     .height(CollapsedHeaderHeight),
                 contentAlignment = Alignment.CenterStart,
@@ -704,7 +719,7 @@ fun MenuScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
+                    OneUiText(
                         text = "Menu",
                         color = colors.onSurfaceHighest.copy(alpha = barAlpha),
                         fontSize = 21.sp,
@@ -721,8 +736,10 @@ fun MenuScreen(
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        OneUiSettingsGearIcon(
-                            color = colors.onSurfaceHigh.copy(alpha = barAlpha),
+                        OneUiIcon(
+                            resId = R.drawable.ic_oui_settings_outline,
+                            contentDescription = "Settings",
+                            tint = colors.onSurfaceHigh.copy(alpha = barAlpha),
                             modifier = Modifier.size(22.dp),
                         )
                     }
@@ -734,7 +751,7 @@ fun MenuScreen(
 
 @Composable
 private fun OneUiFocusBlockHeader(text: String) {
-    Text(
+    OneUiText(
         text = text,
         color = OneUiTheme.colors.onSurfaceLowest,
         fontSize = 13.sp,
@@ -745,7 +762,7 @@ private fun OneUiFocusBlockHeader(text: String) {
 
 @Composable
 private fun OneUiIconBadge(
-    icon: ImageVector,
+    @DrawableRes iconRes: Int,
     tint: Color,
     size: Dp = 36.dp,
     iconSize: Dp = 20.dp,
@@ -757,8 +774,8 @@ private fun OneUiIconBadge(
             .background(tint.copy(alpha = 0.16f)),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
+        OneUiIcon(
+            resId = iconRes,
             contentDescription = null,
             tint = tint,
             modifier = Modifier.size(iconSize),
@@ -768,7 +785,7 @@ private fun OneUiIconBadge(
 
 @Composable
 private fun OneUiQuickLibraryTile(
-    icon: ImageVector,
+    @DrawableRes iconRes: Int,
     iconTint: Color,
     title: String,
     countLabel: String,
@@ -788,9 +805,9 @@ private fun OneUiQuickLibraryTile(
             .padding(horizontal = 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        OneUiIconBadge(icon = icon, tint = iconTint, size = 38.dp, iconSize = 21.dp)
+        OneUiIconBadge(iconRes = iconRes, tint = iconTint, size = 38.dp, iconSize = 21.dp)
         Column {
-            Text(
+            OneUiText(
                 text = title,
                 color = colors.onSurfaceHighest,
                 fontSize = 15.5.sp,
@@ -799,7 +816,7 @@ private fun OneUiQuickLibraryTile(
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(modifier = Modifier.height(2.dp))
-            Text(
+            OneUiText(
                 text = countLabel,
                 color = colors.onSurfaceLowest,
                 fontSize = 12.5.sp,
@@ -832,10 +849,10 @@ private fun AccountAvatar(
         )
     } else {
         OneUiIconBadge(
-            icon = Icons.Rounded.AccountCircle,
+            iconRes = R.drawable.ic_oui_contact_outline,
             tint = colors.primaryHigh,
             size = size,
-            iconSize = size * 0.65f,
+            iconSize = size * 0.62f,
         )
     }
 }
@@ -844,15 +861,18 @@ private fun AccountAvatar(
 private fun MiniCardListItem(
     item: MediaCardItem,
     onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
 ) {
     val colors = OneUiTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .oneUiRecoilClickable(
-                scaleDown = OneUiMotion.RecoilListScale,
+            .oneUiDirectionalPress(
+                scaleDown = 0.98f,
+                maxTiltDegrees = 2f,
                 shape = RoundedCornerShape(0.dp),
                 onClick = onClick,
+                onLongClick = onLongClick,
             )
             .padding(horizontal = 18.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -862,10 +882,11 @@ private fun MiniCardListItem(
             title = item.title,
             size = 42.dp,
             shape = OneUiShapes.MiniThumb,
+            tier = ArtworkTier.SMALL,
         )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
+            OneUiText(
                 text = item.title,
                 color = colors.onSurfaceHighest,
                 fontSize = 14.5.sp,
@@ -873,7 +894,7 @@ private fun MiniCardListItem(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
+            OneUiText(
                 text = item.subtitle,
                 color = colors.onSurfaceLowest,
                 fontSize = 12.5.sp,
@@ -886,13 +907,13 @@ private fun MiniCardListItem(
 
 @Composable
 private fun OneUiSettingsRow(
-    icon: ImageVector,
+    @DrawableRes iconRes: Int,
     iconTint: Color,
     title: String,
     subtitle: String,
     valueHighlight: Boolean = false,
     showChevron: Boolean = true,
-    trailingIcon: ImageVector = Icons.Rounded.ChevronRight,
+    @DrawableRes trailingIconRes: Int = R.drawable.ic_oui_arrow_right,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -908,10 +929,10 @@ private fun OneUiSettingsRow(
             .padding(horizontal = 18.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        OneUiIconBadge(icon = icon, tint = iconTint)
+        OneUiIconBadge(iconRes = iconRes, tint = iconTint)
         Spacer(modifier = Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
+            OneUiText(
                 text = title,
                 color = colors.onSurfaceHighest,
                 fontSize = 15.5.sp,
@@ -920,7 +941,7 @@ private fun OneUiSettingsRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(modifier = Modifier.height(1.dp))
-            Text(
+            OneUiText(
                 text = subtitle,
                 color = if (valueHighlight) colors.primaryHigh else colors.onSurfaceLowest,
                 fontSize = 12.5.sp,
@@ -929,11 +950,11 @@ private fun OneUiSettingsRow(
             )
         }
         if (showChevron) {
-            Icon(
-                imageVector = trailingIcon,
+            OneUiIcon(
+                resId = trailingIconRes,
                 contentDescription = null,
                 tint = colors.muted,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(18.dp),
             )
         }
     }

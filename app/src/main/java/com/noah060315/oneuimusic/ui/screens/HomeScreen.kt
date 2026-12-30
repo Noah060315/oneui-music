@@ -6,6 +6,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,16 +25,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Reorder
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -42,32 +34,49 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.noah060315.oneuimusic.R
 import com.noah060315.oneuimusic.data.HomeRowKind
 import com.noah060315.oneuimusic.data.HomeRowLayout
 import com.noah060315.oneuimusic.data.HomeRowOrganizer
 import com.noah060315.oneuimusic.data.SongVersionFilter
+import com.noah060315.oneuimusic.data.model.ArtistUiModel
 import com.noah060315.oneuimusic.data.model.FeedSection
 import com.noah060315.oneuimusic.data.model.HeroBannerSlide
 import com.noah060315.oneuimusic.data.model.HomeFeedData
 import com.noah060315.oneuimusic.data.model.HomeRowOrderMode
 import com.noah060315.oneuimusic.data.model.HomeShelfStyle
 import com.noah060315.oneuimusic.data.model.MediaCardItem
+import com.noah060315.oneuimusic.data.model.MediaKind
 import com.noah060315.oneuimusic.data.model.MoodChip
 import com.noah060315.oneuimusic.ui.components.ArtworkCache
 import com.noah060315.oneuimusic.ui.components.ArtworkCard
+import com.noah060315.oneuimusic.ui.components.ArtworkTier
+import com.noah060315.oneuimusic.ui.components.ClickableArtistsText
 import com.noah060315.oneuimusic.ui.components.HeroWaveBanner
+import com.noah060315.oneuimusic.ui.components.OneUiIcon
+import com.noah060315.oneuimusic.ui.components.OneUiLinearProgressBar
+import com.noah060315.oneuimusic.ui.components.OneUiLoadingIndicator
 import com.noah060315.oneuimusic.ui.components.OneUiNoNetworkEmptyState
 import com.noah060315.oneuimusic.ui.components.OneUiOfflineBanner
 import com.noah060315.oneuimusic.ui.components.OneUiPillPlayButton
+import com.noah060315.oneuimusic.ui.components.OneUiPullToRefreshLayout
 import com.noah060315.oneuimusic.ui.components.OneUiSectionHeader
+import com.noah060315.oneuimusic.ui.components.OneUiText
+import com.noah060315.oneuimusic.ui.components.oneUiDirectionalPress
 import com.noah060315.oneuimusic.ui.components.oneUiRecoilClickable
+import com.noah060315.oneuimusic.ui.components.rememberAdaptivePalette
+import com.noah060315.oneuimusic.ui.components.rememberOneUiBottomContentPadding
 import com.noah060315.oneuimusic.ui.theme.OneUiMotion
 import com.noah060315.oneuimusic.ui.theme.OneUiShapes
 import com.noah060315.oneuimusic.ui.theme.OneUiSpacing
@@ -78,7 +87,6 @@ import com.noah060315.oneuimusic.ui.theme.OneUiTheme
  * algorithmic sections (Quick picks 4-row grid, Listen again, Mixed for you, Trending,
  * Forgotten favorites, Recommended albums, New releases, and infinite continuation loading).
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     feed: HomeFeedData,
@@ -87,6 +95,7 @@ fun HomeScreen(
     isOnline: Boolean = true,
     currentPlayingTrackId: String?,
     isPlaying: Boolean,
+    hasMiniPlayer: Boolean = false,
     songVersionsOnly: Boolean = false,
     homeRowOrderMode: HomeRowOrderMode = HomeRowOrderMode.AUTOMATIC,
     homeRowOrder: List<String> = emptyList(),
@@ -97,6 +106,8 @@ fun HomeScreen(
     onChipClick: (MoodChip) -> Unit,
     onCardClick: (MediaCardItem) -> Unit,
     onPlayCard: (MediaCardItem, List<MediaCardItem>) -> Unit,
+    onCardLongPress: (MediaCardItem) -> Unit = {},
+    onArtistClick: (ArtistUiModel) -> Unit = {},
     onSectionMoreClick: (String, List<MediaCardItem>, String?, String?) -> Unit,
     onRefresh: () -> Unit = {},
     onLoadMore: () -> Unit = {},
@@ -105,6 +116,11 @@ fun HomeScreen(
     val colors = OneUiTheme.colors
     val context = LocalContext.current
     val listState = rememberLazyListState()
+    val bottomPadding = rememberOneUiBottomContentPadding(
+        showBottomNav = true,
+        hasMiniPlayer = hasMiniPlayer,
+    )
+
     LaunchedEffect(feed) {
         val urls = buildList {
             feed.banners.forEach { banner ->
@@ -153,179 +169,178 @@ fun HomeScreen(
         }
     }
 
-    PullToRefreshBox(
-        isRefreshing = isRefreshing && feed.isLive,
-        onRefresh = onRefresh,
+    Column(
         modifier = modifier
             .fillMaxSize()
             .background(colors.background),
     ) {
-        LazyColumn(
-            state = listState,
+        // Pinned Header: Adaptive SAMSUNG MUSIC [UNLIMITED] logo + Search Icon
+        Row(
             modifier = Modifier
-                .fillMaxSize()
-                .background(colors.background),
-            contentPadding = PaddingValues(bottom = OneUiSpacing.BottomListClearance),
+                .fillMaxWidth()
+                .background(colors.background)
+                .statusBarsPadding()
+                .padding(
+                    start = OneUiSpacing.ScreenHorizontal,
+                    end = 12.dp,
+                    top = 12.dp,
+                    bottom = 12.dp,
+                ),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Top Header: "Samsung Music" + Search Icon
-            item(key = "header") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(
-                            start = OneUiSpacing.ScreenHorizontal,
-                            end = 12.dp,
-                            top = 12.dp,
-                            bottom = 14.dp,
-                        ),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "Samsung Music",
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = colors.onSurfaceHighest,
-                        maxLines = 1,
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("home_row_order_button")
-                                .oneUiRecoilClickable(
-                                    scaleDown = OneUiMotion.RecoilButtonScale,
-                                    shape = OneUiShapes.Pill,
-                                    onClick = onOpenRowOrder,
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Reorder,
-                                contentDescription = "Arrange Home rows",
-                                tint = if (homeRowOrderMode == HomeRowOrderMode.MANUAL) {
-                                    colors.primaryHigh
-                                } else {
-                                    colors.onSurfaceHighest
-                                },
-                                modifier = Modifier.size(24.dp),
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("home_search_button")
-                                .oneUiRecoilClickable(
-                                    scaleDown = OneUiMotion.RecoilButtonScale,
-                                    shape = OneUiShapes.Pill,
-                                    onClick = onSearchClick,
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = "Search music",
-                                tint = colors.onSurfaceHighest,
-                                modifier = Modifier.size(26.dp),
-                            )
-                        }
+            Image(
+                painter = painterResource(id = R.drawable.samsung_music_unlimited_logo),
+                contentDescription = "Samsung Music Unlimited",
+                colorFilter = ColorFilter.tint(colors.onSurfaceHighest),
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .height(22.dp)
+                    .width(230.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("home_search_button")
+                    .oneUiRecoilClickable(
+                        scaleDown = OneUiMotion.RecoilButtonScale,
+                        shape = OneUiShapes.Pill,
+                        onClick = onSearchClick,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                OneUiIcon(
+                    resId = R.drawable.ic_oui_search,
+                    contentDescription = "Search music",
+                    tint = colors.onSurfaceHighest,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        }
+
+        OneUiPullToRefreshLayout(
+            isRefreshing = isRefreshing && feed.isLive,
+            onRefresh = onRefresh,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(colors.background),
+                contentPadding = PaddingValues(top = 2.dp, bottom = bottomPadding),
+            ) {
+                if (!isOnline && feed.hasContent) {
+                    item(key = "home_offline_banner") {
+                        OneUiOfflineBanner(onOpenOfflineLibrary = onOpenOfflineLibrary)
+                        Spacer(modifier = Modifier.height(14.dp))
                     }
                 }
-            }
 
-            if (!isOnline && feed.hasContent) {
-                item(key = "home_offline_banner") {
-                    OneUiOfflineBanner(onOpenOfflineLibrary = onOpenOfflineLibrary)
-                    Spacer(modifier = Modifier.height(14.dp))
-                }
-            }
-
-            if (!feed.hasContent) {
-                item(key = "home_empty_or_loading") {
-                    if (isRefreshing) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 84.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CircularProgressIndicator(
-                                color = colors.primary,
-                                strokeWidth = 3.dp,
-                                modifier = Modifier.size(32.dp),
-                            )
-                        }
-                    } else {
-                        OneUiNoNetworkEmptyState(
-                            isOnline = isOnline,
-                            onRetry = onRefresh,
-                            onOpenOfflineLibrary = onOpenOfflineLibrary,
-                        )
-                    }
-                }
-            }
-
-            // Hero Wave Banner Carousel (only shown when real banners exist)
-            if (feed.banners.isNotEmpty()) {
-                item(key = "hero_banner") {
-                    HeroWaveBanner(
-                        banners = feed.banners,
-                        currentPlayingTrackId = currentPlayingTrackId,
-                        isPlaying = isPlaying,
-                        onBannerClick = onBannerClick,
-                        onPlayTrackCard = onPlayCard,
-                    )
-                    Spacer(modifier = Modifier.height(18.dp))
-                }
-            }
-
-            // Mood Filter Chips Row (only shown when real chips exist)
-            if (feed.chips.isNotEmpty()) {
-                item(key = "mood_chips") {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = OneUiSpacing.ScreenHorizontal),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        itemsIndexed(feed.chips, key = { idx, chip -> "${idx}_${chip.id}" }) { _, chip ->
-                            val isSelected = chip.id == selectedChipId
-                            val bgColor by animateColorAsState(
-                                targetValue = if (isSelected) colors.surfacePill else Color.Transparent,
-                                animationSpec = tween(220, easing = OneUiMotion.SineInOut80),
-                                label = "chipBg_${chip.id}",
-                            )
-                            val textColor by animateColorAsState(
-                                targetValue = if (isSelected) colors.onSurfaceHighest else colors.onSurfaceLowest,
-                                animationSpec = tween(220, easing = OneUiMotion.SineInOut80),
-                                label = "chipText_${chip.id}",
-                            )
-
+                if (!feed.hasContent) {
+                    item(key = "home_empty_or_loading") {
+                        if (isRefreshing) {
                             Box(
                                 modifier = Modifier
-                                    .height(48.dp)
-                                    .oneUiRecoilClickable(
-                                        scaleDown = OneUiMotion.RecoilButtonScale,
-                                        shape = OneUiShapes.Pill,
-                                        onClick = { onChipClick(chip) },
-                                    )
-                                    .padding(vertical = 4.dp)
-                                    .background(bgColor, OneUiShapes.Pill)
-                                    .padding(horizontal = 20.dp),
+                                    .fillMaxWidth()
+                                    .padding(vertical = 84.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text(
-                                    text = chip.label,
-                                    color = textColor,
-                                    fontSize = 15.5.sp,
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                    maxLines = 1,
+                                OneUiLoadingIndicator(
+                                    color = colors.primary,
+                                    strokeWidth = 3.dp,
+                                    modifier = Modifier.size(32.dp),
                                 )
                             }
+                        } else {
+                            OneUiNoNetworkEmptyState(
+                                isOnline = isOnline,
+                                onRetry = onRefresh,
+                                onOpenOfflineLibrary = onOpenOfflineLibrary,
+                            )
                         }
                     }
+                }
 
-                    if (isRefreshing) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        LinearProgressIndicator(
+                // Hero Wave Banner Carousel (only shown when real banners exist)
+                if (feed.banners.isNotEmpty()) {
+                    item(key = "hero_banner") {
+                        HeroWaveBanner(
+                            banners = feed.banners,
+                            currentPlayingTrackId = currentPlayingTrackId,
+                            isPlaying = isPlaying,
+                            onBannerClick = onBannerClick,
+                            onPlayTrackCard = onPlayCard,
+                            onLongPressCard = onCardLongPress,
+                        )
+                        Spacer(modifier = Modifier.height(18.dp))
+                    }
+                }
+
+                // Mood Filter Chips Row (only shown when real chips exist)
+                if (feed.chips.isNotEmpty()) {
+                    item(key = "mood_chips") {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = OneUiSpacing.ScreenHorizontal),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            itemsIndexed(feed.chips, key = { idx, chip -> "${idx}_${chip.id}" }) { _, chip ->
+                                val isSelected = chip.id == selectedChipId
+                                val bgColor by animateColorAsState(
+                                    targetValue = if (isSelected) colors.surfacePill else Color.Transparent,
+                                    animationSpec = tween(220, easing = OneUiMotion.AlphaEasing),
+                                    label = "chipBg_${chip.id}",
+                                )
+                                val textColor by animateColorAsState(
+                                    targetValue = if (isSelected) colors.onSurfaceHighest else colors.onSurfaceLowest,
+                                    animationSpec = tween(220, easing = OneUiMotion.AlphaEasing),
+                                    label = "chipText_${chip.id}",
+                                )
+
+                                Box(
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .oneUiRecoilClickable(
+                                            scaleDown = OneUiMotion.RecoilButtonScale,
+                                            shape = OneUiShapes.Pill,
+                                            onClick = { onChipClick(chip) },
+                                        )
+                                        .padding(vertical = 4.dp)
+                                        .background(bgColor, OneUiShapes.Pill)
+                                        .padding(horizontal = 20.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    OneUiText(
+                                        text = chip.label,
+                                        color = textColor,
+                                        fontSize = 15.5.sp,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (isRefreshing) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OneUiLinearProgressBar(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = OneUiSpacing.ScreenHorizontal)
+                                    .height(2.dp)
+                                    .clip(OneUiShapes.Pill),
+                                color = colors.primary,
+                                trackColor = colors.surfacePill,
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.height(10.dp))
+                        }
+                    }
+                } else if (isRefreshing && feed.hasContent) {
+                    item(key = "home_refresh_bar") {
+                        OneUiLinearProgressBar(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = OneUiSpacing.ScreenHorizontal)
@@ -334,27 +349,12 @@ fun HomeScreen(
                             color = colors.primary,
                             trackColor = colors.surfacePill,
                         )
-                    } else {
                         Spacer(modifier = Modifier.height(10.dp))
                     }
                 }
-            } else if (isRefreshing && feed.hasContent) {
-                item(key = "home_refresh_bar") {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = OneUiSpacing.ScreenHorizontal)
-                            .height(2.dp)
-                            .clip(OneUiShapes.Pill),
-                        color = colors.primary,
-                        trackColor = colors.surfacePill,
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                }
-            }
 
-            // Dynamic Home rows ordered either Automatically or Manually by the user
-            orderedRows.forEachIndexed { index, row ->
+                // Dynamic Home rows ordered either Automatically or Manually by the user
+                orderedRows.forEachIndexed { index, row ->
                 when (row.kind) {
                     HomeRowKind.QUICK_PICKS -> item(key = "row_${row.key}") {
                         if (index > 0) Spacer(modifier = Modifier.height(20.dp))
@@ -365,6 +365,8 @@ fun HomeScreen(
                             isPlaying = isPlaying,
                             onCardClick = onCardClick,
                             onPlayCard = onPlayCard,
+                            onCardLongPress = onCardLongPress,
+                            onArtistClick = onArtistClick,
                             onMoreClick = { onSectionMoreClick(row.title, quickPicksFiltered, null, null) },
                         )
                     }
@@ -397,6 +399,8 @@ fun HomeScreen(
                                             item = card,
                                             isPlaying = isCardPlaying,
                                             onCardClick = { onCardClick(card) },
+                                            onCardLongPress = { onCardLongPress(card) },
+                                            onArtistClick = onArtistClick,
                                             onPlayClick = { onPlayCard(card, listenAgainFiltered) },
                                         )
                                     }
@@ -414,6 +418,8 @@ fun HomeScreen(
                                 isPlaying = isPlaying,
                                 onCardClick = onCardClick,
                                 onPlayCard = onPlayCard,
+                                onCardLongPress = onCardLongPress,
+                                onArtistClick = onArtistClick,
                                 onMoreClick = { onSectionMoreClick("Mixed for you", mixedFiltered, null, null) },
                             )
                         } else {
@@ -429,6 +435,8 @@ fun HomeScreen(
                                         item = mix,
                                         isPlaying = isMixPlaying,
                                         onRowClick = { onCardClick(mix) },
+                                        onRowLongPress = { onCardLongPress(mix) },
+                                        onArtistClick = onArtistClick,
                                         onPlayClick = { onPlayCard(mix, mixedFiltered) },
                                     )
                                 }
@@ -450,6 +458,8 @@ fun HomeScreen(
                                         isPlaying = isPlaying,
                                         onCardClick = onCardClick,
                                         onPlayCard = onPlayCard,
+                                        onCardLongPress = onCardLongPress,
+                                        onArtistClick = onArtistClick,
                                         onMoreClick = {
                                             onSectionMoreClick(
                                                 section.title,
@@ -477,6 +487,8 @@ fun HomeScreen(
                                                 item = card,
                                                 isPlaying = isRowPlaying,
                                                 onRowClick = { onCardClick(card) },
+                                                onRowLongPress = { onCardLongPress(card) },
+                                                onArtistClick = onArtistClick,
                                                 onPlayClick = { onPlayCard(card, section.items) },
                                             )
                                         }
@@ -487,6 +499,8 @@ fun HomeScreen(
                                         isPlaying = isPlaying,
                                         onCardClick = onCardClick,
                                         onPlayCard = onPlayCard,
+                                        onCardLongPress = onCardLongPress,
+                                        onArtistClick = onArtistClick,
                                         onMoreClick = {
                                             onSectionMoreClick(
                                                 section.title,
@@ -511,7 +525,7 @@ fun HomeScreen(
                             .padding(vertical = 22.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        CircularProgressIndicator(
+                        OneUiLoadingIndicator(
                             color = colors.primary,
                             strokeWidth = 2.5.dp,
                             modifier = Modifier.size(26.dp),
@@ -519,6 +533,7 @@ fun HomeScreen(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -531,6 +546,8 @@ private fun CompactTrackGridShelf(
     isPlaying: Boolean,
     onCardClick: (MediaCardItem) -> Unit,
     onPlayCard: (MediaCardItem, List<MediaCardItem>) -> Unit,
+    onCardLongPress: (MediaCardItem) -> Unit,
+    onArtistClick: (ArtistUiModel) -> Unit,
     onMoreClick: () -> Unit,
 ) {
     val colors = OneUiTheme.colors
@@ -560,10 +577,11 @@ private fun CompactTrackGridShelf(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(62.dp)
-                                .oneUiRecoilClickable(
-                                    scaleDown = OneUiMotion.RecoilListScale,
+                                .oneUiDirectionalPress(
+                                    scaleDown = 0.96f,
                                     shape = OneUiShapes.RowThumb,
                                     onClick = { onCardClick(card) },
+                                    onLongClick = { onCardLongPress(card) },
                                 )
                                 .padding(horizontal = 4.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -577,10 +595,11 @@ private fun CompactTrackGridShelf(
                                 accentStart = card.accentStart,
                                 accentEnd = card.accentEnd,
                                 labelSize = 9.sp,
+                                tier = ArtworkTier.SMALL,
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
+                                OneUiText(
                                     text = card.title,
                                     color = if (isTrackPlaying) colors.primaryHigh else colors.onSurfaceHighest,
                                     fontSize = 15.sp,
@@ -589,13 +608,31 @@ private fun CompactTrackGridShelf(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = card.subtitle,
-                                    color = colors.onSurfaceLowest,
-                                    fontSize = 12.5.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                val rowArtists = remember(card) {
+                                    if (card.kind == MediaKind.SONG || card.kind == MediaKind.ALBUM) {
+                                        card.resolvedArtists()
+                                    } else {
+                                        emptyList()
+                                    }
+                                }
+                                if (rowArtists.isNotEmpty()) {
+                                    ClickableArtistsText(
+                                        artists = rowArtists,
+                                        onArtistClick = onArtistClick,
+                                        fallbackText = card.subtitle,
+                                        color = colors.onSurfaceLowest,
+                                        fontSize = 12.5.sp,
+                                        maxLines = 1,
+                                    )
+                                } else {
+                                    OneUiText(
+                                        text = card.subtitle,
+                                        color = colors.onSurfaceLowest,
+                                        fontSize = 12.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                             Spacer(modifier = Modifier.width(8.dp))
                             OneUiPillPlayButton(
@@ -618,51 +655,82 @@ private fun ListenAgainCard(
     item: MediaCardItem,
     isPlaying: Boolean,
     onCardClick: () -> Unit,
+    onCardLongPress: () -> Unit,
+    onArtistClick: (ArtistUiModel) -> Unit,
     onPlayClick: () -> Unit,
 ) {
-    val colors = OneUiTheme.colors
-    val cardWidth = 148.dp
+    val cardWidth = 156.dp
+    val cardShape = RoundedCornerShape(24.dp)
+    val palette = rememberAdaptivePalette(item.thumbnailUrl, animDurationMs = 450)
+    val artists = remember(item) {
+        if (item.kind == MediaKind.SONG || item.kind == MediaKind.ALBUM) {
+            item.resolvedArtists()
+        } else {
+            emptyList()
+        }
+    }
 
     Column(
-        modifier = Modifier.width(cardWidth),
+        modifier = Modifier
+            .width(cardWidth)
+            .oneUiDirectionalPress(
+                scaleDown = 0.96f,
+                shape = cardShape,
+                onClick = onCardClick,
+                onLongClick = onCardLongPress,
+            )
+            .clip(cardShape)
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(palette.primaryDeep, palette.secondaryDeep),
+                ),
+            )
+            .padding(10.dp),
     ) {
         ArtworkCard(
             imageUrl = item.thumbnailUrl,
             title = item.title,
-            size = cardWidth,
-            shape = OneUiShapes.AlbumCard,
+            size = cardWidth - 20.dp,
+            shape = RoundedCornerShape(16.dp),
             badgeLabel = item.badge ?: item.title,
             accentStart = item.accentStart,
             accentEnd = item.accentEnd,
             labelSize = 15.sp,
-            modifier = Modifier.oneUiRecoilClickable(
-                scaleDown = OneUiMotion.RecoilCardScale,
-                shape = OneUiShapes.AlbumCard,
-                onClick = onCardClick,
-            ),
+            tier = ArtworkTier.MEDIUM,
         )
         Spacer(modifier = Modifier.height(9.dp))
-        Text(
+        OneUiText(
             text = item.title,
-            color = colors.onSurfaceHighest,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Medium,
+            color = Color.White,
+            fontSize = 14.5.sp,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         Spacer(modifier = Modifier.height(2.dp))
-        Text(
-            text = item.subtitle,
-            color = colors.onSurfaceLowest,
-            fontSize = 13.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        if (artists.isNotEmpty()) {
+            ClickableArtistsText(
+                artists = artists,
+                onArtistClick = onArtistClick,
+                fallbackText = item.subtitle,
+                color = Color.White.copy(alpha = 0.78f),
+                fontSize = 12.5.sp,
+                maxLines = 1,
+            )
+        } else {
+            OneUiText(
+                text = item.subtitle,
+                color = Color.White.copy(alpha = 0.78f),
+                fontSize = 12.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         Spacer(modifier = Modifier.height(10.dp))
         OneUiPillPlayButton(
             isPlaying = isPlaying,
-            width = cardWidth,
-            height = 36.dp,
+            width = cardWidth - 20.dp,
+            height = 34.dp,
             onClick = onPlayClick,
             contentDescription = if (isPlaying) "Pause ${item.title}" else "Play ${item.title}",
         )
@@ -676,15 +744,18 @@ fun MixedForYouRow(
     onRowClick: () -> Unit,
     onPlayClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onRowLongPress: () -> Unit = {},
+    onArtistClick: (ArtistUiModel) -> Unit = {},
 ) {
     val colors = OneUiTheme.colors
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .oneUiRecoilClickable(
-                scaleDown = OneUiMotion.RecoilListScale,
+            .oneUiDirectionalPress(
+                scaleDown = 0.96f,
                 shape = OneUiShapes.RowThumb,
                 onClick = onRowClick,
+                onLongClick = onRowLongPress,
             )
             .padding(horizontal = OneUiSpacing.ScreenHorizontal, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -698,10 +769,11 @@ fun MixedForYouRow(
             accentStart = item.accentStart,
             accentEnd = item.accentEnd,
             labelSize = 10.sp,
+            tier = ArtworkTier.SMALL,
         )
         Spacer(modifier = Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
+            OneUiText(
                 text = item.title,
                 color = colors.onSurfaceHighest,
                 fontSize = 16.sp,
@@ -710,13 +782,31 @@ fun MixedForYouRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = item.subtitle,
-                color = colors.onSurfaceLowest,
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            val rowArtists = remember(item) {
+                if (item.kind == MediaKind.SONG || item.kind == MediaKind.ALBUM) {
+                    item.resolvedArtists()
+                } else {
+                    emptyList()
+                }
+            }
+            if (rowArtists.isNotEmpty()) {
+                ClickableArtistsText(
+                    artists = rowArtists,
+                    onArtistClick = onArtistClick,
+                    fallbackText = item.subtitle,
+                    color = colors.onSurfaceLowest,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                )
+            } else {
+                OneUiText(
+                    text = item.subtitle,
+                    color = colors.onSurfaceLowest,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         Spacer(modifier = Modifier.width(10.dp))
         OneUiPillPlayButton(
@@ -736,6 +826,8 @@ private fun ExtraHomeShelf(
     isPlaying: Boolean,
     onCardClick: (MediaCardItem) -> Unit,
     onPlayCard: (MediaCardItem, List<MediaCardItem>) -> Unit,
+    onCardLongPress: (MediaCardItem) -> Unit,
+    onArtistClick: (ArtistUiModel) -> Unit,
     onMoreClick: () -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -755,6 +847,8 @@ private fun ExtraHomeShelf(
                     item = card,
                     isPlaying = isCardPlaying,
                     onCardClick = { onCardClick(card) },
+                    onCardLongPress = { onCardLongPress(card) },
+                    onArtistClick = onArtistClick,
                     onPlayClick = { onPlayCard(card, section.items) },
                 )
             }

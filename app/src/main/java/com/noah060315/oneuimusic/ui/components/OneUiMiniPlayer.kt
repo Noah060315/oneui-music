@@ -1,8 +1,12 @@
 package com.noah060315.oneuimusic.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
-import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,16 +20,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -39,16 +38,21 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.noah060315.oneuimusic.R
 import com.noah060315.oneuimusic.player.PlayerUiState
 import com.noah060315.oneuimusic.ui.theme.OneUiMotion
 import com.noah060315.oneuimusic.ui.theme.OneUiShapes
 import com.noah060315.oneuimusic.ui.theme.OneUiTheme
+import kotlinx.coroutines.launch
 
 object MiniPlayerMetrics {
     val Height = 68.dp
@@ -81,9 +85,19 @@ fun OneUiMiniPlayer(
     showThumbnail: Boolean = true,
     contentAlpha: Float = 1f,
     onThumbnailPositioned: ((LayoutCoordinates) -> Unit)? = null,
+    onDragStart: (() -> Unit)? = null,
+    onDragDeltaY: ((Float) -> Unit)? = null,
+    onDragEnd: ((Float) -> Unit)? = null,
 ) {
     val track = playerState.currentTrack ?: return
     val colors = OneUiTheme.colors
+    val density = LocalDensity.current
+    val coroutineScope = rememberCoroutineScope()
+    val currentOnSkipNext by rememberUpdatedState(onSkipNext)
+    val currentOnSkipPrevious by rememberUpdatedState(onSkipPrevious)
+    val swipeOffsetX = remember { Animatable(0f) }
+    val swipeThresholdPx = with(density) { 56.dp.toPx() }
+    val maxSwipeSlidePx = with(density) { 72.dp.toPx() }
 
     val containerModifier = if (showBackdrop) {
         modifier
@@ -91,22 +105,82 @@ fun OneUiMiniPlayer(
             .padding(horizontal = MiniPlayerMetrics.HorizontalMargin)
             .height(MiniPlayerMetrics.Height)
             .clip(MiniPlayerMetrics.Shape)
-            .border(
-                width = 0.6.dp,
-                brush = Brush.verticalGradient(
-                    colors = listOf(colors.floatingBorderTop, colors.floatingBorderBottom),
-                ),
-                shape = MiniPlayerMetrics.Shape,
-            )
     } else {
         modifier
             .fillMaxWidth()
             .height(MiniPlayerMetrics.Height)
     }
 
+    val horizontalSwipeModifier = Modifier.pointerInput(swipeThresholdPx, maxSwipeSlidePx) {
+        val velocityTracker = VelocityTracker()
+        detectHorizontalDragGestures(
+            onDragStart = {
+                velocityTracker.resetTracking()
+            },
+            onHorizontalDrag = { change, dragAmount ->
+                change.consume()
+                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                coroutineScope.launch {
+                    val next = (swipeOffsetX.value + dragAmount).coerceIn(-maxSwipeSlidePx, maxSwipeSlidePx)
+                    swipeOffsetX.snapTo(next)
+                }
+            },
+            onDragEnd = {
+                val vx = velocityTracker.calculateVelocity().x
+                val offset = swipeOffsetX.value
+                when {
+                    offset < -swipeThresholdPx || vx < -650f -> currentOnSkipNext()
+                    offset > swipeThresholdPx || vx > 650f -> currentOnSkipPrevious()
+                }
+                coroutineScope.launch {
+                    swipeOffsetX.animateTo(
+                        targetValue = 0f,
+                        animationSpec = spring(dampingRatio = 0.74f, stiffness = 380f),
+                    )
+                }
+            },
+            onDragCancel = {
+                coroutineScope.launch {
+                    swipeOffsetX.animateTo(
+                        targetValue = 0f,
+                        animationSpec = spring(dampingRatio = 0.74f, stiffness = 380f),
+                    )
+                }
+            },
+        )
+    }
+
+    val dragModifier = if (onDragDeltaY != null || onDragEnd != null) {
+        Modifier.pointerInput(Unit) {
+            val velocityTracker = VelocityTracker()
+            detectVerticalDragGestures(
+                onDragStart = {
+                    velocityTracker.resetTracking()
+                    onDragStart?.invoke()
+                },
+                onVerticalDrag = { change, dragAmount ->
+                    change.consume()
+                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                    onDragDeltaY?.invoke(dragAmount)
+                },
+                onDragEnd = {
+                    val vy = velocityTracker.calculateVelocity().y
+                    onDragEnd?.invoke(vy)
+                },
+                onDragCancel = {
+                    onDragEnd?.invoke(0f)
+                },
+            )
+        }
+    } else {
+        Modifier
+    }
+
     Box(
         modifier = containerModifier
             .testTag("mini_player_bar")
+            .then(horizontalSwipeModifier)
+            .then(dragModifier)
             .oneUiRecoilClickable(
                 scaleDown = OneUiMotion.RecoilListScale,
                 shape = MiniPlayerMetrics.Shape,
@@ -114,11 +188,12 @@ fun OneUiMiniPlayer(
             ),
     ) {
         if (showBackdrop) {
+            val palette = rememberAdaptivePalette(track.thumbnailUrl, animDurationMs = 400)
             NativeBlurredCoverBackdrop(
                 imageUrl = track.thumbnailUrl,
                 title = track.title,
                 blurRadius = 36.dp,
-                scrimAlpha = 0.28f,
+                scrimAlpha = 0.24f,
                 bottomScrimExtra = 0f,
                 fluidBottomProgress = 0f,
                 showFrostedTexture = true,
@@ -126,12 +201,27 @@ fun OneUiMiniPlayer(
                 useSamsungBlur = true,
                 modifier = Modifier.fillMaxSize(),
             )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                palette.primaryDeep.copy(alpha = 0.55f),
+                                palette.secondaryDeep.copy(alpha = 0.55f),
+                            ),
+                        ),
+                    ),
+            )
         }
 
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = MiniPlayerMetrics.ThumbnailStartPadding, end = 4.dp),
+                .graphicsLayer {
+                    translationX = swipeOffsetX.value * 0.6f
+                }
+                .padding(start = MiniPlayerMetrics.ThumbnailStartPadding, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // Circular album cover anchored snugly inside the left pill cap
@@ -146,16 +236,17 @@ fun OneUiMiniPlayer(
                     title = track.title,
                     size = MiniPlayerMetrics.ThumbnailSize,
                     shape = MiniPlayerMetrics.ThumbnailShape,
-                    labelSize = 9.sp,
+                    tier = ArtworkTier.SMALL,
                 )
             }
 
             Spacer(modifier = Modifier.width(8.dp))
 
-            // Marquee-scrolling title & artist with soft horizontal edge fades
+            // Marquee-scrolling title & artist with soft right-edge fade (no left clipping)
             Column(
                 modifier = Modifier
                     .weight(1f)
+                    .padding(start = 2.dp, end = 6.dp)
                     .graphicsLayer {
                         alpha = contentAlpha
                         compositingStrategy = CompositingStrategy.Offscreen
@@ -164,8 +255,7 @@ fun OneUiMiniPlayer(
                         drawContent()
                         drawRect(
                             brush = Brush.horizontalGradient(
-                                0f to Color.Transparent,
-                                0.08f to Color.Black,
+                                0f to Color.Black,
                                 0.88f to Color.Black,
                                 1f to Color.Transparent,
                             ),
@@ -174,7 +264,7 @@ fun OneUiMiniPlayer(
                     },
                 verticalArrangement = Arrangement.Center,
             ) {
-                Text(
+                OneUiText(
                     text = track.title,
                     color = colors.onSurfaceHighest,
                     fontSize = 15.5.sp,
@@ -182,154 +272,119 @@ fun OneUiMiniPlayer(
                     maxLines = 1,
                     modifier = Modifier.basicMarquee(
                         iterations = Int.MAX_VALUE,
+                        initialDelayMillis = 1500,
+                        repeatDelayMillis = 1800,
                         velocity = 28.dp,
                     ),
                 )
                 Spacer(modifier = Modifier.height(1.dp))
-                Text(
+                OneUiText(
                     text = track.artist,
                     color = colors.onSurfaceHighest.copy(alpha = 0.78f),
                     fontSize = 12.5.sp,
                     maxLines = 1,
                     modifier = Modifier.basicMarquee(
                         iterations = Int.MAX_VALUE,
-                        velocity = 24.dp,
+                        initialDelayMillis = 1500,
+                        repeatDelayMillis = 1800,
+                        velocity = 28.dp,
                     ),
                 )
             }
 
-            // 4 right-side controls matching screenshot: Previous | Play-Pause | Next | Queue
+            // 4 right-side controls: Previous | Play-Pause | Next | Queue
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.graphicsLayer { alpha = contentAlpha },
             ) {
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(width = 38.dp, height = 48.dp)
                         .testTag("mini_player_prev")
-                        .oneUiRecoilClickable(
-                            scaleDown = OneUiMotion.RecoilButtonScale,
+                        .oneUiDirectionalPress(
+                            scaleDown = 0.94f,
                             shape = OneUiShapes.Pill,
                             onClick = onSkipPrevious,
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SkipPrevious,
+                    OneUiIcon(
+                        resId = R.drawable.ic_oui_skip_previous,
                         contentDescription = "Previous track",
                         tint = colors.onSurfaceHighest,
-                        modifier = Modifier.size(26.dp),
+                        modifier = Modifier.size(22.dp),
                     )
                 }
 
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(width = 38.dp, height = 48.dp)
                         .testTag("mini_player_play_pause")
-                        .oneUiRecoilClickable(
-                            scaleDown = OneUiMotion.RecoilButtonScale,
+                        .oneUiDirectionalPress(
+                            scaleDown = 0.94f,
                             shape = OneUiShapes.Pill,
                             onClick = onTogglePlayPause,
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (playerState.isBuffering) {
-                        CircularProgressIndicator(
+                        OneUiLoadingIndicator(
+                            monochrome = true,
+                            strokeWidth = 2.2.dp,
                             modifier = Modifier.size(20.dp),
-                            color = colors.onSurfaceHighest,
-                            strokeWidth = 2.dp,
                         )
                     } else {
-                        Icon(
-                            imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        OneUiIcon(
+                            resId = if (playerState.isPlaying) {
+                                R.drawable.ic_oui_control_pause
+                            } else {
+                                R.drawable.ic_oui_control_play
+                            },
                             contentDescription = if (playerState.isPlaying) "Pause" else "Play",
                             tint = colors.onSurfaceHighest,
-                            modifier = Modifier.size(28.dp),
+                            modifier = Modifier.size(24.dp),
                         )
                     }
                 }
 
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(width = 38.dp, height = 48.dp)
                         .testTag("mini_player_next")
-                        .oneUiRecoilClickable(
-                            scaleDown = OneUiMotion.RecoilButtonScale,
+                        .oneUiDirectionalPress(
+                            scaleDown = 0.94f,
                             shape = OneUiShapes.Pill,
                             onClick = onSkipNext,
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SkipNext,
+                    OneUiIcon(
+                        resId = R.drawable.ic_oui_skip_next,
                         contentDescription = "Next track",
                         tint = colors.onSurfaceHighest,
-                        modifier = Modifier.size(26.dp),
+                        modifier = Modifier.size(22.dp),
                     )
                 }
 
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(width = 38.dp, height = 48.dp)
                         .testTag("mini_player_queue")
-                        .oneUiRecoilClickable(
-                            scaleDown = OneUiMotion.RecoilButtonScale,
+                        .oneUiDirectionalPress(
+                            scaleDown = 0.94f,
                             shape = OneUiShapes.Pill,
                             onClick = onOpenQueue,
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                    OneUiIcon(
+                        resId = R.drawable.ic_oui_list_audio,
                         contentDescription = "Open queue",
                         tint = colors.onSurfaceHighest,
-                        modifier = Modifier.size(24.dp),
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
         }
-    }
-}
-
-/**
- * Tiny double-D spatial audio emblem drawn cleanly with vector strokes for the Dolby Atmos badge.
- */
-@Composable
-fun DolbyDoubleDEmblem(
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(
-        modifier = modifier
-            .width(12.dp)
-            .height(9.dp),
-    ) {
-        val h = size.height
-        val w = size.width
-        val half = w * 0.45f
-        // Left D
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(0f, 0f),
-            size = Size(half, h),
-            cornerRadius = CornerRadius(h * 0.5f, h * 0.5f),
-        )
-        drawRect(
-            color = color,
-            topLeft = Offset(0f, 0f),
-            size = Size(half * 0.5f, h),
-        )
-        // Right D mirrored
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(w - half, 0f),
-            size = Size(half, h),
-            cornerRadius = CornerRadius(h * 0.5f, h * 0.5f),
-        )
-        drawRect(
-            color = color,
-            topLeft = Offset(w - half * 0.5f, 0f),
-            size = Size(half * 0.5f, h),
-        )
     }
 }

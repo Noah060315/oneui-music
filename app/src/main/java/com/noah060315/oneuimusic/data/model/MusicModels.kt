@@ -24,6 +24,15 @@ enum class MediaKind {
 }
 
 @Serializable
+data class ArtistUiModel(
+    val name: String,
+    val browseId: String? = null,
+) {
+    val normalizedBrowseId: String?
+        get() = browseId?.trim()?.takeIf { it.isNotEmpty() }
+}
+
+@Serializable
 data class Track(
     val id: String,
     val title: String,
@@ -38,12 +47,31 @@ data class Track(
     val musicVideoType: String? = null,
     val localUri: String? = null,
     val mimeType: String? = null,
+    val artists: List<ArtistUiModel> = emptyList(),
 ) {
     val isLocal: Boolean
         get() = !localUri.isNullOrBlank()
 
     val subtitleText: String
         get() = if (qualityLabel.isNotBlank()) "$artist • $qualityLabel" else artist
+
+    fun resolvedArtists(): List<ArtistUiModel> {
+        if (artists.isNotEmpty()) {
+            return artists.mapNotNull { entry ->
+                val cleanName = entry.name.trim()
+                if (cleanName.isEmpty()) null else ArtistUiModel(cleanName, entry.normalizedBrowseId)
+            }
+        }
+        return artist.split(", ")
+            .mapNotNull { token ->
+                val clean = token.trim()
+                if (clean.isEmpty() || clean.equals("YouTube Music", ignoreCase = true) || clean.equals("Unknown artist", ignoreCase = true)) {
+                    null
+                } else {
+                    ArtistUiModel(name = clean, browseId = null)
+                }
+            }
+    }
 }
 
 @Serializable
@@ -61,7 +89,32 @@ data class MediaCardItem(
     val accentStart: Long? = null,
     val accentEnd: Long? = null,
     val musicVideoType: String? = null,
-)
+    val artists: List<ArtistUiModel> = emptyList(),
+    val albumId: String? = null,
+    val albumTitle: String? = null,
+) {
+    fun resolvedArtists(): List<ArtistUiModel> {
+        if (artists.isNotEmpty()) {
+            return artists.mapNotNull { entry ->
+                val cleanName = entry.name.trim()
+                if (cleanName.isEmpty()) null else ArtistUiModel(cleanName, entry.normalizedBrowseId)
+            }
+        }
+        if (kind == MediaKind.ARTIST) {
+            return listOf(ArtistUiModel(title.trim(), browseId?.trim()?.takeIf { it.isNotEmpty() }))
+        }
+        val primaryPart = subtitle.substringBefore(" •").trim()
+        return primaryPart.split(", ")
+            .mapNotNull { token ->
+                val clean = token.trim()
+                if (clean.isEmpty() || clean in setOf("Selected", "Album", "Artist", "Playlist", "Mood & Genre", "Auto playlist")) {
+                    null
+                } else {
+                    ArtistUiModel(name = clean, browseId = null)
+                }
+            }
+    }
+}
 
 @Serializable
 data class HeroBannerSlide(
@@ -155,6 +208,57 @@ data class DetailPageData(
     val tracks: List<Track>,
     val kind: MediaKind,
     val isUserEditablePlaylist: Boolean = false,
+    val artists: List<ArtistUiModel> = emptyList(),
+    val continuationToken: String? = null,
+    val continuationVisitorData: String? = null,
+    val isLoadingMore: Boolean = false,
+) {
+    val hasMore: Boolean
+        get() = !continuationToken.isNullOrBlank()
+}
+
+data class ArtistPageData(
+    val browseId: String,
+    val name: String,
+    val bannerUrl: String? = null,
+    val subscriberOrListenerText: String? = null,
+    val description: String? = null,
+    val isVerified: Boolean = true,
+    val popularSongs: List<Track> = emptyList(),
+    val popularMoreBrowseId: String? = null,
+    val popularMoreParams: String? = null,
+    val popularContinuationToken: String? = null,
+    val popularContinuationVisitorData: String? = null,
+    val latestRelease: MediaCardItem? = null,
+    val sections: List<FeedSection> = emptyList(),
+)
+
+@Serializable
+enum class LocalFormatTier(val id: String, val displayLabel: String) {
+    ATMOS("ATMOS", "Dolby Atmos"),
+    LOSSLESS("LOSSLESS", "Lossless"),
+    LOSSY("LOSSY", "Lossy"),
+}
+
+data class PlaybackSourceState(
+    val isLocal: Boolean = false,
+    val codecLabel: String = "",
+    val formatTier: LocalFormatTier? = null,
+    val contentUri: String? = null,
+    val isPinned: Boolean = false,
+) {
+    val badgeLabel: String
+        get() = when {
+            isLocal && codecLabel.isNotBlank() -> "LOCAL • ${codecLabel.uppercase()}"
+            isLocal -> "LOCAL"
+            else -> "STREAM"
+        }
+}
+
+data class DirectMultichannelStatus(
+    val isActive: Boolean = false,
+    val isStandby: Boolean = false,
+    val displayText: String = "Inactive",
 )
 
 data class TimedLyricLine(
@@ -348,11 +452,26 @@ data class AudioStreamInfo(
     val resolutionNote: String? = null,
 )
 
+@Serializable
 enum class RepeatMode {
     OFF,
     ALL,
     ONE,
 }
+
+@Serializable
+data class PersistedPlaybackState(
+    val currentTrack: Track,
+    val queue: List<Track> = emptyList(),
+    val currentIndex: Int = 0,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val shuffleEnabled: Boolean = false,
+    val repeatMode: RepeatMode = RepeatMode.OFF,
+    val playlistId: String? = null,
+    val autoplayTrackIds: List<String> = emptyList(),
+    val savedAtEpochMs: Long = 0L,
+)
 
 fun formatDurationSeconds(seconds: Int?): String {
     if (seconds == null || seconds < 0) return "--:--"

@@ -1,52 +1,35 @@
 package com.noah060315.oneuimusic.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.Reorder
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.SliderState
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -57,15 +40,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -74,88 +50,47 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.noah060315.oneuimusic.BuildConfig
+import com.noah060315.oneuimusic.R
 import com.noah060315.oneuimusic.data.UserPreferences
 import com.noah060315.oneuimusic.data.model.AccountState
 import com.noah060315.oneuimusic.data.model.HomeRowOrderMode
+import com.noah060315.oneuimusic.data.model.LocalFormatTier
 import com.noah060315.oneuimusic.data.model.PreferredAudioQuality
 import com.noah060315.oneuimusic.data.model.Track
+import com.noah060315.oneuimusic.player.AudioEffectsConfig
+import com.noah060315.oneuimusic.player.AudioEffectsHardwareStatus
 import com.noah060315.oneuimusic.ui.components.ArtworkCard
 import com.noah060315.oneuimusic.ui.components.NativeBlurredCoverBackdrop
+import com.noah060315.oneuimusic.ui.components.OneUiDialog
 import com.noah060315.oneuimusic.ui.components.OneUiGroupedCard
+import com.noah060315.oneuimusic.ui.components.OneUiIcon
 import com.noah060315.oneuimusic.ui.components.OneUiInsetDivider
+import com.noah060315.oneuimusic.ui.components.OneUiSlider
+import com.noah060315.oneuimusic.ui.components.OneUiSlidingSegmentedControl
+import com.noah060315.oneuimusic.ui.components.OneUiSwitch
+import com.noah060315.oneuimusic.ui.components.OneUiText
 import com.noah060315.oneuimusic.ui.components.SamsungBlurConfig
 import com.noah060315.oneuimusic.ui.components.SamsungBlurMode
 import com.noah060315.oneuimusic.ui.components.SamsungBlurPreset
 import com.noah060315.oneuimusic.ui.components.SamsungBlurStatus
 import com.noah060315.oneuimusic.ui.components.oneUiRecoilClickable
+import com.noah060315.oneuimusic.ui.components.rememberOneUiBottomContentPadding
 import com.noah060315.oneuimusic.ui.theme.OneUiMotion
 import com.noah060315.oneuimusic.ui.theme.OneUiShapes
 import com.noah060315.oneuimusic.ui.theme.OneUiSpacing
 import com.noah060315.oneuimusic.ui.theme.OneUiTheme
+import com.noah060315.oneuimusic.ui.theme.OneUiTokens
 import com.noah060315.oneuimusic.ui.theme.ThemeMode
 import java.util.Locale
-import kotlin.math.PI
-import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 private val SettingsDividerInset = 68.dp
 private val SettingsViewingAreaHeight = 164.dp
 private val SettingsCollapsedBarHeight = 56.dp
-
-/**
- * Samsung One UI-style rounded outline settings gear icon (`ic_oui_settings_outline` aesthetic):
- * 6 rounded cog lobes evenly spaced around a circular ring with a concentric inner hole.
- */
-@Composable
-fun OneUiSettingsGearIcon(
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(modifier = modifier) {
-        val cx = size.width * 0.5f
-        val cy = size.height * 0.5f
-        val rMin = size.minDimension
-        val stroke = (rMin * 0.082f).coerceAtLeast(1.6.dp.toPx())
-        val outerR = rMin * 0.43f
-        val innerR = rMin * 0.31f
-        val toothCount = 6
-        val samples = 72
-
-        val gearPath = Path()
-        for (i in 0..samples) {
-            val angle = (i.toDouble() / samples) * (2.0 * PI) - (PI / 2.0)
-            // Soft rounded cosine-shaped lobes mimicking Samsung One UI's organic gear silhouette
-            val wave = cos(angle * toothCount).toFloat()
-            val shaped = ((wave * 0.5f + 0.5f)).let { t -> t * t * (3f - 2f * t) }
-            val r = innerR + (outerR - innerR) * shaped
-            val x = cx + (cos(angle) * r).toFloat()
-            val y = cy + (sin(angle) * r).toFloat()
-            if (i == 0) {
-                gearPath.moveTo(x, y)
-            } else {
-                gearPath.lineTo(x, y)
-            }
-        }
-        gearPath.close()
-
-        drawPath(
-            path = gearPath,
-            color = color,
-            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-        drawCircle(
-            color = color,
-            radius = rMin * 0.145f,
-            center = Offset(cx, cy),
-            style = Stroke(width = stroke),
-        )
-    }
-}
 
 @Composable
 fun SettingsScreen(
@@ -163,14 +98,26 @@ fun SettingsScreen(
     accountState: AccountState,
     currentTrack: Track?,
     blurStatus: SamsungBlurStatus,
+    audioEffectsStatus: AudioEffectsHardwareStatus,
+    hasMiniPlayer: Boolean = false,
+    localIndexedTrackCount: Int = 0,
+    isRescanningLocalIndex: Boolean = false,
     onBackClick: () -> Unit,
     onSelectTheme: (ThemeMode) -> Unit,
     onSelectAudioQuality: (PreferredAudioQuality) -> Unit,
     onToggleSongVersionsOnly: (Boolean) -> Unit,
+    onToggleAutoplay: (Boolean) -> Unit,
+    onUpdateAudioEffects: (AudioEffectsConfig) -> Unit,
+    onToggleLocalResolver: (Boolean) -> Unit = {},
+    onSelectPreferredFormatTier: (LocalFormatTier) -> Unit = {},
+    onSelectFallbackFormatTier: (LocalFormatTier) -> Unit = {},
+    onToggleSyncLocalPlays: (Boolean) -> Unit = {},
+    onRescanLocalLibrary: () -> Unit = {},
     onOpenHomeRowOrder: () -> Unit,
     onUpdateBlurConfig: (SamsungBlurConfig) -> Unit,
     onResetBlurConfig: () -> Unit,
     onPrewarmClick: () -> Unit,
+    onStatusFeedback: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showBlurCustomizer by remember { mutableStateOf(false) }
@@ -182,8 +129,8 @@ fun SettingsScreen(
     AnimatedContent(
         targetState = showBlurCustomizer,
         transitionSpec = {
-            fadeIn(tween(220, easing = OneUiMotion.SineInOut80)) togetherWith
-                fadeOut(tween(160, easing = OneUiMotion.SineInOut80))
+            fadeIn(tween(220, easing = OneUiMotion.AlphaEasing)) togetherWith
+                fadeOut(tween(160, easing = OneUiMotion.AlphaEasing))
         },
         label = "settingsSubPage",
         modifier = modifier.fillMaxSize(),
@@ -193,6 +140,7 @@ fun SettingsScreen(
                 savedConfig = preferences.blurConfig,
                 currentTrack = currentTrack,
                 blurStatus = blurStatus,
+                hasMiniPlayer = hasMiniPlayer,
                 onBackClick = { showBlurCustomizer = false },
                 onUpdateBlurConfig = onUpdateBlurConfig,
                 onResetBlurConfig = onResetBlurConfig,
@@ -201,13 +149,25 @@ fun SettingsScreen(
             MainSettingsPage(
                 preferences = preferences,
                 accountState = accountState,
+                audioEffectsStatus = audioEffectsStatus,
+                hasMiniPlayer = hasMiniPlayer,
+                localIndexedTrackCount = localIndexedTrackCount,
+                isRescanningLocalIndex = isRescanningLocalIndex,
                 onBackClick = onBackClick,
                 onSelectTheme = onSelectTheme,
                 onSelectAudioQuality = onSelectAudioQuality,
                 onToggleSongVersionsOnly = onToggleSongVersionsOnly,
+                onToggleAutoplay = onToggleAutoplay,
+                onUpdateAudioEffects = onUpdateAudioEffects,
+                onToggleLocalResolver = onToggleLocalResolver,
+                onSelectPreferredFormatTier = onSelectPreferredFormatTier,
+                onSelectFallbackFormatTier = onSelectFallbackFormatTier,
+                onToggleSyncLocalPlays = onToggleSyncLocalPlays,
+                onRescanLocalLibrary = onRescanLocalLibrary,
                 onOpenHomeRowOrder = onOpenHomeRowOrder,
                 onOpenBlurCustomizer = { showBlurCustomizer = true },
                 onPrewarmClick = onPrewarmClick,
+                onStatusFeedback = onStatusFeedback,
             )
         }
     }
@@ -217,18 +177,89 @@ fun SettingsScreen(
 private fun MainSettingsPage(
     preferences: UserPreferences,
     accountState: AccountState,
+    audioEffectsStatus: AudioEffectsHardwareStatus,
+    hasMiniPlayer: Boolean,
+    localIndexedTrackCount: Int,
+    isRescanningLocalIndex: Boolean,
     onBackClick: () -> Unit,
     onSelectTheme: (ThemeMode) -> Unit,
     onSelectAudioQuality: (PreferredAudioQuality) -> Unit,
     onToggleSongVersionsOnly: (Boolean) -> Unit,
+    onToggleAutoplay: (Boolean) -> Unit,
+    onUpdateAudioEffects: (AudioEffectsConfig) -> Unit,
+    onToggleLocalResolver: (Boolean) -> Unit,
+    onSelectPreferredFormatTier: (LocalFormatTier) -> Unit,
+    onSelectFallbackFormatTier: (LocalFormatTier) -> Unit,
+    onToggleSyncLocalPlays: (Boolean) -> Unit,
+    onRescanLocalLibrary: () -> Unit,
     onOpenHomeRowOrder: () -> Unit,
     onOpenBlurCustomizer: () -> Unit,
     onPrewarmClick: () -> Unit,
+    onStatusFeedback: (String) -> Unit,
 ) {
     val colors = OneUiTheme.colors
     val density = LocalDensity.current
     val listState = rememberLazyListState()
     var prewarmStatus by remember { mutableStateOf("Ready") }
+    var showPreferredFormatDialog by remember { mutableStateOf(false) }
+    var showFallbackFormatDialog by remember { mutableStateOf(false) }
+    val bottomPadding = rememberOneUiBottomContentPadding(
+        showBottomNav = false,
+        hasMiniPlayer = hasMiniPlayer,
+    )
+
+    if (showPreferredFormatDialog) {
+        OneUiDialog(
+            onDismissRequest = { showPreferredFormatDialog = false },
+            title = "Preferred local format",
+            confirmText = "Close",
+            onConfirm = { showPreferredFormatDialog = false },
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                LocalFormatTier.entries.forEachIndexed { idx, tier ->
+                    val selected = preferences.preferredFormatTier == tier
+                    FormatRadioRow(
+                        label = tier.displayLabel,
+                        selected = selected,
+                        onClick = {
+                            onSelectPreferredFormatTier(tier)
+                            showPreferredFormatDialog = false
+                        },
+                    )
+                    if (idx < LocalFormatTier.entries.lastIndex) {
+                        OneUiInsetDivider(startInset = 44.dp, endInset = 8.dp)
+                    }
+                }
+            }
+        }
+    }
+
+    if (showFallbackFormatDialog) {
+        val fallbackOptions = LocalFormatTier.entries.filter { it != preferences.preferredFormatTier }
+        OneUiDialog(
+            onDismissRequest = { showFallbackFormatDialog = false },
+            title = "Fallback format",
+            confirmText = "Close",
+            onConfirm = { showFallbackFormatDialog = false },
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                fallbackOptions.forEachIndexed { idx, tier ->
+                    val selected = preferences.fallbackFormatTier == tier
+                    FormatRadioRow(
+                        label = tier.displayLabel,
+                        selected = selected,
+                        onClick = {
+                            onSelectFallbackFormatTier(tier)
+                            showFallbackFormatDialog = false
+                        },
+                    )
+                    if (idx < fallbackOptions.lastIndex) {
+                        OneUiInsetDivider(startInset = 44.dp, endInset = 8.dp)
+                    }
+                }
+            }
+        }
+    }
 
     val collapseRangePx = with(density) { (SettingsViewingAreaHeight - SettingsCollapsedBarHeight).toPx() }
     val collapseProgress by remember(collapseRangePx) {
@@ -281,7 +312,7 @@ private fun MainSettingsPage(
             contentPadding = PaddingValues(
                 start = OneUiSpacing.ScreenHorizontal,
                 end = OneUiSpacing.ScreenHorizontal,
-                bottom = OneUiSpacing.BottomListClearance,
+                bottom = bottomPadding,
             ),
         ) {
             item(key = "settings_viewing_area") {
@@ -302,7 +333,7 @@ private fun MainSettingsPage(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier.padding(horizontal = 40.dp),
                     ) {
-                        Text(
+                        OneUiText(
                             text = "Settings",
                             color = colors.onSurfaceHighest,
                             fontSize = 36.sp,
@@ -311,8 +342,8 @@ private fun MainSettingsPage(
                             textAlign = TextAlign.Center,
                         )
                         Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "Playback, appearance & blur tuning",
+                        OneUiText(
+                            text = "Playback, local library & appearance",
                             color = colors.onSurfaceLowest,
                             fontSize = 14.sp,
                             textAlign = TextAlign.Center,
@@ -329,38 +360,33 @@ private fun MainSettingsPage(
                 OneUiGroupedCard {
                     Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            SettingsIconBadge(icon = Icons.Rounded.GraphicEq, tint = colors.primaryHigh)
+                            SettingsIconBadge(iconRes = R.drawable.ic_oui_wave, tint = colors.primaryHigh)
                             Spacer(modifier = Modifier.width(14.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
+                                OneUiText(
                                     text = "Audio quality",
                                     color = colors.onSurfaceHighest,
                                     fontSize = 15.5.sp,
                                     fontWeight = FontWeight.Medium,
                                 )
-                                Text(
+                                OneUiText(
                                     text = qualityLabel,
                                     color = if (isPremium) colors.primaryHigh else colors.onSurfaceLowest,
                                     fontSize = 12.5.sp,
+                                    lineHeight = 16.5.sp,
                                 )
                             }
                         }
                         Spacer(modifier = Modifier.height(12.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            PreferredAudioQuality.entries.forEach { quality ->
-                                val selected = preferences.audioQuality == quality
-                                val label = quality.name.lowercase().replaceFirstChar { it.uppercase() }
-                                SettingsChoicePill(
-                                    label = label,
-                                    selected = selected,
-                                    onClick = { onSelectAudioQuality(quality) },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
+                        OneUiSlidingSegmentedControl(
+                            options = PreferredAudioQuality.entries.map { quality ->
+                                quality.name.lowercase().replaceFirstChar { it.uppercase() }
+                            },
+                            selectedIndex = PreferredAudioQuality.entries.indexOf(preferences.audioQuality).coerceAtLeast(0),
+                            onSelectIndex = { idx ->
+                                PreferredAudioQuality.entries.getOrNull(idx)?.let(onSelectAudioQuality)
+                            },
+                        )
                     }
 
                     OneUiInsetDivider(startInset = SettingsDividerInset)
@@ -376,41 +402,79 @@ private fun MainSettingsPage(
                             .padding(horizontal = 18.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        SettingsIconBadge(icon = Icons.Rounded.MusicNote, tint = Color(0xFF28B59B))
+                        SettingsIconBadge(iconRes = R.drawable.ic_oui_audio_outline, tint = Color(0xFF28B59B))
                         Spacer(modifier = Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Song versions only",
+                            OneUiText(
+                                text = "Songs version only",
                                 color = colors.onSurfaceHighest,
                                 fontSize = 15.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Text(
-                                text = "Prefer official audio tracks",
+                            OneUiText(
+                                text = "Prefer official audio counterpart when available",
                                 color = colors.onSurfaceLowest,
                                 fontSize = 12.5.sp,
-                                maxLines = 1,
+                                lineHeight = 16.5.sp,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                         Spacer(modifier = Modifier.width(10.dp))
-                        Switch(
+                        OneUiSwitch(
                             checked = preferences.songVersionsOnly,
                             onCheckedChange = onToggleSongVersionsOnly,
                             modifier = Modifier.testTag("menu_song_versions_toggle"),
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = colors.primary,
-                            ),
+                        )
+                    }
+
+                    OneUiInsetDivider(startInset = SettingsDividerInset)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .oneUiRecoilClickable(
+                                scaleDown = OneUiMotion.RecoilListScale,
+                                shape = RoundedCornerShape(0.dp),
+                                onClick = { onToggleAutoplay(!preferences.autoplayEnabled) },
+                            )
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SettingsIconBadge(iconRes = R.drawable.ic_oui_list_audio, tint = Color(0xFF47A7D6))
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            OneUiText(
+                                text = "Autoplay similar songs",
+                                color = colors.onSurfaceHighest,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            OneUiText(
+                                text = "Extend queue with YouTube Music autoplay",
+                                color = colors.onSurfaceLowest,
+                                fontSize = 12.5.sp,
+                                lineHeight = 16.5.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        OneUiSwitch(
+                            checked = preferences.autoplayEnabled,
+                            onCheckedChange = onToggleAutoplay,
+                            modifier = Modifier.testTag("settings_autoplay_toggle"),
                         )
                     }
 
                     OneUiInsetDivider(startInset = SettingsDividerInset)
 
                     SettingsRow(
-                        icon = Icons.Rounded.Reorder,
+                        iconRes = R.drawable.ic_oui_reorder,
                         iconTint = colors.accentIndigo,
                         title = "Home row layout",
                         subtitle = rowLayoutLabel,
@@ -421,22 +485,141 @@ private fun MainSettingsPage(
                 Spacer(modifier = Modifier.height(20.dp))
             }
 
-            // Appearance Focus Block (with new Now Playing blur & glass sub-page)
+            // Local Playback Focus Block (Metadata-Driven Local-First Audio Resolver)
+            item(key = "settings_local_playback") {
+                SettingsSectionHeader("Local playback")
+                OneUiGroupedCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .oneUiRecoilClickable(
+                                scaleDown = OneUiMotion.RecoilListScale,
+                                shape = RoundedCornerShape(0.dp),
+                                onClick = { onToggleLocalResolver(!preferences.enableLocalResolver) },
+                            )
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SettingsIconBadge(iconRes = R.drawable.ic_oui_phone_outline, tint = OneUiTokens.ActivePlayingBlue)
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            OneUiText(
+                                text = "Local-first playback",
+                                color = colors.onSurfaceHighest,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            OneUiText(
+                                text = "Play matching files stored on this device",
+                                color = colors.onSurfaceLowest,
+                                fontSize = 12.5.sp,
+                                lineHeight = 16.5.sp,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        OneUiSwitch(
+                            checked = preferences.enableLocalResolver,
+                            onCheckedChange = onToggleLocalResolver,
+                            modifier = Modifier.testTag("settings_local_resolver_toggle"),
+                        )
+                    }
+
+                    OneUiInsetDivider(startInset = SettingsDividerInset)
+
+                    SettingsRow(
+                        iconRes = R.drawable.ic_oui_audio_2_outline,
+                        iconTint = Color(0xFF47A7D6),
+                        title = "Preferred local format",
+                        subtitle = preferences.preferredFormatTier.displayLabel,
+                        valueHighlight = true,
+                        onClick = { showPreferredFormatDialog = true },
+                        modifier = Modifier.testTag("settings_preferred_format_row"),
+                    )
+
+                    OneUiInsetDivider(startInset = SettingsDividerInset)
+
+                    SettingsRow(
+                        iconRes = R.drawable.ic_oui_audio_outline,
+                        iconTint = Color(0xFF28B59B),
+                        title = "Fallback format",
+                        subtitle = preferences.fallbackFormatTier.displayLabel,
+                        valueHighlight = true,
+                        onClick = { showFallbackFormatDialog = true },
+                        modifier = Modifier.testTag("settings_fallback_format_row"),
+                    )
+
+                    OneUiInsetDivider(startInset = SettingsDividerInset)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .oneUiRecoilClickable(
+                                scaleDown = OneUiMotion.RecoilListScale,
+                                shape = RoundedCornerShape(0.dp),
+                                onClick = { onToggleSyncLocalPlays(!preferences.syncLocalPlaysToYouTube) },
+                            )
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SettingsIconBadge(iconRes = R.drawable.ic_oui_refresh, tint = Color(0xFFF09D38))
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            OneUiText(
+                                text = "Sync local plays to YouTube",
+                                color = colors.onSurfaceHighest,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            OneUiText(
+                                text = "Update watch history while playing local files",
+                                color = colors.onSurfaceLowest,
+                                fontSize = 12.5.sp,
+                                lineHeight = 16.5.sp,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        OneUiSwitch(
+                            checked = preferences.syncLocalPlaysToYouTube,
+                            onCheckedChange = onToggleSyncLocalPlays,
+                            modifier = Modifier.testTag("settings_sync_local_plays_toggle"),
+                        )
+                    }
+
+                    OneUiInsetDivider(startInset = SettingsDividerInset)
+
+                    SettingsRow(
+                        iconRes = R.drawable.ic_oui_restart,
+                        iconTint = colors.accentIndigo,
+                        title = "Rescan local library",
+                        subtitle = if (isRescanningLocalIndex) {
+                            "Scanning device audio..."
+                        } else {
+                            "$localIndexedTrackCount tracks indexed"
+                        },
+                        valueHighlight = isRescanningLocalIndex,
+                        onClick = onRescanLocalLibrary,
+                        modifier = Modifier.testTag("settings_rescan_local_row"),
+                    )
+                }
+                Spacer(modifier = Modifier.height(20.dp))
+            }
+
+            // Appearance Focus Block
             item(key = "settings_appearance") {
                 SettingsSectionHeader("Appearance")
                 OneUiGroupedCard {
                     Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            SettingsIconBadge(icon = Icons.Rounded.Palette, tint = colors.accentIndigo)
+                            SettingsIconBadge(iconRes = R.drawable.ic_oui_palette, tint = colors.accentIndigo)
                             Spacer(modifier = Modifier.width(14.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
+                                OneUiText(
                                     text = "Theme",
                                     color = colors.onSurfaceHighest,
                                     fontSize = 15.5.sp,
                                     fontWeight = FontWeight.Medium,
                                 )
-                                Text(
+                                OneUiText(
                                     text = when (preferences.themeMode) {
                                         ThemeMode.DARK -> "Dark"
                                         ThemeMode.LIGHT -> "Light"
@@ -448,31 +631,25 @@ private fun MainSettingsPage(
                             }
                         }
                         Spacer(modifier = Modifier.height(12.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            ThemeMode.entries.forEach { mode ->
-                                val selected = preferences.themeMode == mode
-                                val label = when (mode) {
+                        OneUiSlidingSegmentedControl(
+                            options = ThemeMode.entries.map { mode ->
+                                when (mode) {
                                     ThemeMode.DARK -> "Dark"
                                     ThemeMode.LIGHT -> "Light"
                                     ThemeMode.SYSTEM -> "System"
                                 }
-                                SettingsChoicePill(
-                                    label = label,
-                                    selected = selected,
-                                    onClick = { onSelectTheme(mode) },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
+                            },
+                            selectedIndex = ThemeMode.entries.indexOf(preferences.themeMode).coerceAtLeast(0),
+                            onSelectIndex = { idx ->
+                                ThemeMode.entries.getOrNull(idx)?.let(onSelectTheme)
+                            },
+                        )
                     }
 
                     OneUiInsetDivider(startInset = SettingsDividerInset)
 
                     SettingsRow(
-                        icon = Icons.Rounded.AutoAwesome,
+                        iconRes = R.drawable.ic_oui_bg_blur,
                         iconTint = Color(0xFF47A7D6),
                         title = "Now Playing blur & glass",
                         subtitle = blurSummary,
@@ -489,7 +666,7 @@ private fun MainSettingsPage(
                 SettingsSectionHeader("Engine")
                 OneUiGroupedCard {
                     SettingsRow(
-                        icon = Icons.Rounded.Bolt,
+                        iconRes = R.drawable.ic_oui_lightning_outline,
                         iconTint = Color(0xFFF09D38),
                         title = "Prewarm stream engine",
                         subtitle = prewarmStatus,
@@ -508,7 +685,7 @@ private fun MainSettingsPage(
                 SettingsSectionHeader("About")
                 OneUiGroupedCard {
                     SettingsRow(
-                        icon = Icons.Rounded.Info,
+                        iconRes = R.drawable.ic_oui_info_outline,
                         iconTint = colors.onSurfaceLow,
                         title = "Samsung Music",
                         subtitle = "Version ${BuildConfig.VERSION_NAME}",
@@ -519,13 +696,22 @@ private fun MainSettingsPage(
             }
         }
 
+        // Solid status bar backdrop preventing scrolling items from showing behind system icons
+        Spacer(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .background(colors.background)
+                .windowInsetsTopHeight(WindowInsets.statusBars),
+        )
+
         // Top pinned bar with Back button + fading "Settings" title
         val barAlpha = ((collapseProgress - 0.55f) / 0.45f).coerceIn(0f, 1f)
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .background(colors.background.copy(alpha = barAlpha * 0.94f))
+                .background(colors.background.copy(alpha = barAlpha * 0.96f))
                 .statusBarsPadding()
                 .height(SettingsCollapsedBarHeight),
         ) {
@@ -549,14 +735,14 @@ private fun MainSettingsPage(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    OneUiIcon(
+                        resId = R.drawable.ic_oui_back,
                         contentDescription = "Back",
                         tint = colors.onSurfaceHighest,
-                        modifier = Modifier.size(23.dp),
+                        modifier = Modifier.size(22.dp),
                     )
                 }
-                Text(
+                OneUiText(
                     text = "Settings",
                     color = colors.onSurfaceHighest.copy(alpha = barAlpha),
                     fontSize = 21.sp,
@@ -574,12 +760,17 @@ private fun BlurAndGlassSettingsPage(
     savedConfig: SamsungBlurConfig,
     currentTrack: Track?,
     blurStatus: SamsungBlurStatus,
+    hasMiniPlayer: Boolean,
     onBackClick: () -> Unit,
     onUpdateBlurConfig: (SamsungBlurConfig) -> Unit,
     onResetBlurConfig: () -> Unit,
 ) {
     val colors = OneUiTheme.colors
     var draftConfig by remember { mutableStateOf(savedConfig) }
+    val bottomPadding = rememberOneUiBottomContentPadding(
+        showBottomNav = false,
+        hasMiniPlayer = hasMiniPlayer,
+    )
 
     LaunchedEffect(savedConfig) {
         if (savedConfig != draftConfig) {
@@ -606,7 +797,7 @@ private fun BlurAndGlassSettingsPage(
                 start = OneUiSpacing.ScreenHorizontal,
                 end = OneUiSpacing.ScreenHorizontal,
                 top = 8.dp,
-                bottom = OneUiSpacing.BottomListClearance,
+                bottom = bottomPadding,
             ),
         ) {
             item(key = "blur_bar_spacer") {
@@ -624,14 +815,7 @@ private fun BlurAndGlassSettingsPage(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(224.dp)
-                        .clip(previewShape)
-                        .border(
-                            width = 0.85.dp,
-                            brush = Brush.verticalGradient(
-                                colors = listOf(Color(0x55FFFFFF), Color(0x18FFFFFF)),
-                            ),
-                            shape = previewShape,
-                        ),
+                        .clip(previewShape),
                 ) {
                     NativeBlurredCoverBackdrop(
                         imageUrl = currentTrack?.thumbnailUrl,
@@ -654,7 +838,6 @@ private fun BlurAndGlassSettingsPage(
                             .align(Alignment.TopEnd)
                             .padding(14.dp)
                             .background(Color(0x88101218), OneUiShapes.Pill)
-                            .border(0.6.dp, Color(0x33FFFFFF), OneUiShapes.Pill)
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -667,7 +850,7 @@ private fun BlurAndGlassSettingsPage(
                                     CircleShape,
                                 ),
                         )
-                        Text(
+                        OneUiText(
                             text = blurStatus.label,
                             color = Color.White,
                             fontSize = 11.sp,
@@ -691,7 +874,7 @@ private fun BlurAndGlassSettingsPage(
                             labelSize = 11.sp,
                         )
                         Spacer(modifier = Modifier.height(10.dp))
-                        Text(
+                        OneUiText(
                             text = currentTrack?.title ?: "Preview track",
                             color = Color.White,
                             fontSize = 16.sp,
@@ -699,7 +882,7 @@ private fun BlurAndGlassSettingsPage(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
+                        OneUiText(
                             text = currentTrack?.artist ?: "Play a song for live artwork colors",
                             color = Color.White.copy(alpha = 0.80f),
                             fontSize = 12.sp,
@@ -734,20 +917,16 @@ private fun BlurAndGlassSettingsPage(
                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            SamsungBlurMode.entries.forEach { mode ->
-                                SettingsChoicePill(
-                                    label = mode.label,
-                                    selected = draftConfig.mode == mode,
-                                    onClick = { applyChange(draftConfig.copy(mode = mode)) },
-                                    height = 42.dp,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
+                        OneUiSlidingSegmentedControl(
+                            options = SamsungBlurMode.entries.map { it.label },
+                            selectedIndex = SamsungBlurMode.entries.indexOf(draftConfig.mode).coerceAtLeast(0),
+                            onSelectIndex = { idx ->
+                                SamsungBlurMode.entries.getOrNull(idx)?.let { mode ->
+                                    applyChange(draftConfig.copy(mode = mode))
+                                }
+                            },
+                            height = 42.dp,
+                        )
 
                         if (draftConfig.mode == SamsungBlurMode.PRESET) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -805,13 +984,13 @@ private fun BlurAndGlassSettingsPage(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
+                                    OneUiText(
                                         text = "Custom color curve (One UI 7+)",
                                         color = colors.onSurfaceHighest,
                                         fontSize = 14.5.sp,
                                         fontWeight = FontWeight.Medium,
                                     )
-                                    Text(
+                                    OneUiText(
                                         text = if (blurStatus.customCurveSupported) {
                                             "Supported on this device"
                                         } else {
@@ -821,15 +1000,11 @@ private fun BlurAndGlassSettingsPage(
                                         fontSize = 12.sp,
                                     )
                                 }
-                                Switch(
+                                OneUiSwitch(
                                     checked = draftConfig.useCustomCurve,
                                     onCheckedChange = {
                                         applyChange(draftConfig.copy(useCustomCurve = it))
                                     },
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = Color.White,
-                                        checkedTrackColor = colors.primary,
-                                    ),
                                 )
                             }
 
@@ -958,12 +1133,21 @@ private fun BlurAndGlassSettingsPage(
             }
         }
 
+        // Solid status bar backdrop
+        Spacer(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .background(colors.background)
+                .windowInsetsTopHeight(WindowInsets.statusBars),
+        )
+
         // Pinned top bar: Back arrow | Title | Reset
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .background(colors.background.copy(alpha = 0.94f))
+                .background(colors.background.copy(alpha = 0.96f))
                 .statusBarsPadding()
                 .height(SettingsCollapsedBarHeight),
         ) {
@@ -986,14 +1170,14 @@ private fun BlurAndGlassSettingsPage(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    OneUiIcon(
+                        resId = R.drawable.ic_oui_back,
                         contentDescription = "Back",
                         tint = colors.onSurfaceHighest,
-                        modifier = Modifier.size(23.dp),
+                        modifier = Modifier.size(22.dp),
                     )
                 }
-                Text(
+                OneUiText(
                     text = "Now Playing blur & glass",
                     color = colors.onSurfaceHighest,
                     fontSize = 19.sp,
@@ -1002,13 +1186,21 @@ private fun BlurAndGlassSettingsPage(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(
-                    onClick = {
-                        draftConfig = SamsungBlurConfig()
-                        onResetBlurConfig()
-                    },
+                Box(
+                    modifier = Modifier
+                        .height(40.dp)
+                        .oneUiRecoilClickable(
+                            scaleDown = OneUiMotion.RecoilButtonScale,
+                            shape = OneUiShapes.Pill,
+                            onClick = {
+                                draftConfig = SamsungBlurConfig()
+                                onResetBlurConfig()
+                            },
+                        )
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Text(
+                    OneUiText(
                         text = "Reset",
                         color = colors.primaryHigh,
                         fontSize = 14.sp,
@@ -1022,7 +1214,7 @@ private fun BlurAndGlassSettingsPage(
 
 @Composable
 private fun SettingsSectionHeader(text: String) {
-    Text(
+    OneUiText(
         text = text,
         color = OneUiTheme.colors.onSurfaceLowest,
         fontSize = 13.sp,
@@ -1033,7 +1225,7 @@ private fun SettingsSectionHeader(text: String) {
 
 @Composable
 private fun SettingsIconBadge(
-    icon: ImageVector,
+    @DrawableRes iconRes: Int,
     tint: Color,
     size: Dp = 36.dp,
     iconSize: Dp = 20.dp,
@@ -1045,8 +1237,8 @@ private fun SettingsIconBadge(
             .background(tint.copy(alpha = 0.16f)),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
+        OneUiIcon(
+            resId = iconRes,
             contentDescription = null,
             tint = tint,
             modifier = Modifier.size(iconSize),
@@ -1056,7 +1248,7 @@ private fun SettingsIconBadge(
 
 @Composable
 private fun SettingsRow(
-    icon: ImageVector,
+    @DrawableRes iconRes: Int,
     iconTint: Color,
     title: String,
     subtitle: String,
@@ -1077,10 +1269,10 @@ private fun SettingsRow(
             .padding(horizontal = 18.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        SettingsIconBadge(icon = icon, tint = iconTint)
+        SettingsIconBadge(iconRes = iconRes, tint = iconTint)
         Spacer(modifier = Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
+            OneUiText(
                 text = title,
                 color = colors.onSurfaceHighest,
                 fontSize = 15.5.sp,
@@ -1089,20 +1281,21 @@ private fun SettingsRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(modifier = Modifier.height(1.dp))
-            Text(
+            OneUiText(
                 text = subtitle,
                 color = if (valueHighlight) colors.primaryHigh else colors.onSurfaceLowest,
                 fontSize = 12.5.sp,
+                lineHeight = 16.5.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
         if (showChevron) {
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
+            OneUiIcon(
+                resId = R.drawable.ic_oui_arrow_right,
                 contentDescription = null,
                 tint = colors.muted,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(18.dp),
             )
         }
     }
@@ -1115,7 +1308,7 @@ private fun SettingsChoicePill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     height: Dp = 46.dp,
-    fontSize: androidx.compose.ui.unit.TextUnit = 13.5.sp,
+    fontSize: TextUnit = 13.5.sp,
 ) {
     val colors = OneUiTheme.colors
     Box(
@@ -1132,7 +1325,7 @@ private fun SettingsChoicePill(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
+        OneUiText(
             text = label,
             color = if (selected) Color.White else colors.onSurfaceLow,
             fontSize = fontSize,
@@ -1143,7 +1336,6 @@ private fun SettingsChoicePill(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun OneUiSliderRow(
     label: String,
@@ -1159,14 +1351,14 @@ private fun OneUiSliderRow(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
+            OneUiText(
                 text = label,
                 color = colors.onSurfaceHighest,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
             )
-            Text(
+            OneUiText(
                 text = valueText,
                 color = colors.primaryHigh,
                 fontSize = 12.5.sp,
@@ -1174,46 +1366,67 @@ private fun OneUiSliderRow(
                 maxLines = 1,
             )
         }
-        val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-5f)
-        val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
-        val sliderState = remember { SliderState(value = fraction) }
-        LaunchedEffect(fraction) {
-            if (abs(sliderState.value - fraction) > 1e-4f) {
-                sliderState.value = fraction
-            }
-        }
-        val interactionSource = remember { MutableInteractionSource() }
-        Slider(
-            state = sliderState,
-            onValueChange = { nextFraction ->
-                val clamped = nextFraction.coerceIn(0f, 1f)
-                sliderState.value = clamped
-                onValueChange(valueRange.start + clamped * span)
-            },
-            interactionSource = interactionSource,
-            thumb = {
-                Box(
-                    modifier = Modifier
-                        .size(16.dp)
-                        .background(colors.onSurfaceHighest, CircleShape)
-                        .border(1.dp, colors.primary.copy(alpha = 0.35f), CircleShape),
-                )
-            },
-            track = { state ->
-                SliderDefaults.Track(
-                    sliderState = state,
-                    modifier = Modifier.height(3.5.dp),
-                    colors = SliderDefaults.colors(
-                        activeTrackColor = colors.primaryHigh,
-                        inactiveTrackColor = colors.outlineLow,
-                    ),
-                    drawStopIndicator = null,
-                    thumbTrackGapSize = 0.dp,
-                )
-            },
+        OneUiSlider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = valueRange,
+            activeTrackColor = colors.primaryHigh,
+            inactiveTrackColor = colors.outlineLow,
+            thumbColor = colors.onSurfaceHighest,
+            trackHeight = 3.5.dp,
+            thumbRadius = 8.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(28.dp),
+        )
+    }
+}
+
+@Composable
+private fun FormatRadioRow(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = OneUiTheme.colors
+    val rowShape = RoundedCornerShape(14.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .oneUiRecoilClickable(
+                scaleDown = OneUiMotion.RecoilListScale,
+                shape = rowShape,
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(20.dp)
+                .border(
+                    width = 2.dp,
+                    color = if (selected) OneUiTokens.ActivePlayingBlue else colors.outlineLow,
+                    shape = CircleShape,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .background(OneUiTokens.ActivePlayingBlue, CircleShape),
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        OneUiText(
+            text = label,
+            color = if (selected) colors.onSurfaceHighest else colors.onSurfaceHigh,
+            fontSize = 15.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

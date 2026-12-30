@@ -22,14 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBackIosNew
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -46,7 +38,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.noah060315.oneuimusic.R
 import com.noah060315.oneuimusic.data.model.AuthValidation
+import com.noah060315.oneuimusic.ui.components.OneUiIcon
+import com.noah060315.oneuimusic.ui.components.OneUiLinearProgressBar
+import com.noah060315.oneuimusic.ui.components.OneUiLoadingIndicator
+import com.noah060315.oneuimusic.ui.components.OneUiText
 import com.noah060315.oneuimusic.ui.components.oneUiRecoilClickable
 import com.noah060315.oneuimusic.ui.theme.OneUiMotion
 import com.noah060315.oneuimusic.ui.theme.OneUiShapes
@@ -115,23 +112,23 @@ fun WebViewLoginScreen(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.ArrowBackIosNew,
+                OneUiIcon(
+                    resId = R.drawable.ic_oui_back,
                     contentDescription = "Back",
                     tint = colors.onSurfaceHighest,
-                    modifier = Modifier.size(19.dp),
+                    modifier = Modifier.size(22.dp),
                 )
             }
             Spacer(modifier = Modifier.width(4.dp))
-            Icon(
-                imageVector = Icons.Rounded.Lock,
+            OneUiIcon(
+                resId = R.drawable.ic_oui_lock_outline,
                 contentDescription = null,
                 tint = colors.primaryHigh,
                 modifier = Modifier.size(16.dp),
             )
             Spacer(modifier = Modifier.width(8.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(
+                OneUiText(
                     text = "Sign in to YouTube Music",
                     color = colors.onSurfaceHighest,
                     fontSize = 16.sp,
@@ -139,7 +136,7 @@ fun WebViewLoginScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
+                OneUiText(
                     text = "accounts.google.com • encrypted on device",
                     color = colors.onSurfaceLowest,
                     fontSize = 11.5.sp,
@@ -162,8 +159,8 @@ fun WebViewLoginScreen(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
+                OneUiIcon(
+                    resId = R.drawable.ic_oui_refresh,
                     contentDescription = "Reload sign-in page",
                     tint = colors.onSurfaceLow,
                     modifier = Modifier.size(21.dp),
@@ -172,8 +169,8 @@ fun WebViewLoginScreen(
         }
 
         if (loadProgress in 1..99) {
-            LinearProgressIndicator(
-                progress = { loadProgress / 100f },
+            OneUiLinearProgressBar(
+                progress = loadProgress / 100f,
                 color = colors.primary,
                 trackColor = colors.surfaceContainer,
                 modifier = Modifier
@@ -189,7 +186,7 @@ fun WebViewLoginScreen(
                     .background(colors.functionalRed.copy(alpha = 0.14f))
                     .padding(horizontal = 16.dp, vertical = 10.dp),
             ) {
-                Text(
+                OneUiText(
                     text = errorMessage,
                     color = colors.functionalRed,
                     fontSize = 13.sp,
@@ -275,9 +272,12 @@ fun WebViewLoginScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(color = colors.primary)
+                        OneUiLoadingIndicator(
+                            color = colors.primary,
+                            modifier = Modifier.size(32.dp),
+                        )
                         Spacer(modifier = Modifier.height(14.dp))
-                        Text(
+                        OneUiText(
                             text = "Connecting your YouTube Music library...",
                             color = colors.onSurfaceHighest,
                             fontSize = 14.5.sp,

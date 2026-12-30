@@ -2,6 +2,7 @@ package com.noah060315.oneuimusic.ui.theme
 
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
@@ -66,6 +67,7 @@ object OneUiTokens {
     val DarkOutlineLow = Color(0xFF3A3A3D) // basic_token_sys_outline_low_dark
     val Primary = Color(0xFF387AFF) // basic_token_primary_50
     val PrimaryHigh = Color(0xFF598FFF) // basic_token_primary_40
+    val ActivePlayingBlue = Color(0xFF3E7BFA) // active playing pill & card highlight
     val AccentIndigo = Color(0xFF7B61FF)
     val FunctionalRed = Color(0xFFF56962) // basic_token_red_30
     val DarkToneOnTone = Color(0x1AFCFCFF) // basic_token_sys_tone_on_tone_dark
@@ -160,7 +162,7 @@ val LightOneUiColors = OneUiColorPalette(
 object OneUiShapes {
     val SectionCardCorner = 26.dp // sesl_rounded_corner_radius
     val DialogCorner = 26.dp // sesl_dialog_background_corner_radius
-    val BannerCorner = 24.dp
+    val BannerCorner = 26.dp
     val MiniPlayerCorner = 26.dp
     val FloatingNavCorner = 34.dp
     val AlbumCardCorner = 18.dp
@@ -201,7 +203,10 @@ object OneUiMotion {
     val SineInOut90: Easing = CubicBezierEasing(0.33f, 0.0f, 0.1f, 1.0f)
     val SineOut80: Easing = CubicBezierEasing(0.17f, 0.17f, 0.2f, 1.0f)
     val RecoilReleaseEasing: Easing = CubicBezierEasing(0.22f, 0.25f, 0.0f, 1.0f)
+    val StandardEasing: Easing = CubicBezierEasing(0.22f, 0.25f, 0.00f, 1.00f)
+    val AlphaEasing: Easing = LinearEasing
 
+    const val StandardTransitionDurationMs: Int = 300
     const val RecoilPressDurationMs: Int = 100
     const val RecoilReleaseDurationMs: Int = 350
     const val RecoilButtonScale: Float = 0.96f

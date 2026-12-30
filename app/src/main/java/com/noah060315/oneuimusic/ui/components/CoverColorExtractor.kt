@@ -50,8 +50,8 @@ private object CoverFluidPaletteCache {
 }
 
 /**
- * Pure JVM-testable extractor selecting 3 distinct cover-derived colors using 24-bucket HSV
- * quantization weighted toward rich chromatic accents, with neutral/silver handling for B&W covers.
+ * Pure JVM-testable extractor selecting 3 distinct, vibrant cover-derived colors using 24-bucket
+ * HSV quantization weighted toward rich chromatic accents, with crisp silver handling for B&W covers.
  */
 fun extractThreeCoverColors(pixels: IntArray, fallbackSeed: String): CoverFluidPalette {
     if (pixels.isEmpty()) return fallbackCoverFluidPalette(fallbackSeed)
@@ -66,7 +66,6 @@ fun extractThreeCoverColors(pixels: IntArray, fallbackSeed: String): CoverFluidP
 
     var neutralCount = 0
     var neutralValueSum = 0f
-    var neutralSatSum = 0f
     var totalOpaque = 0
 
     for (pixel in pixels) {
@@ -84,11 +83,10 @@ fun extractThreeCoverColors(pixels: IntArray, fallbackSeed: String): CoverFluidP
         val v = maxC
         val sat = if (maxC <= 0f) 0f else delta / maxC
 
-        if (sat < 0.14f || v < 0.10f || v > 0.96f) {
+        if (sat < 0.12f || v < 0.08f || v > 0.99f) {
             if (v in 0.16f..0.94f) {
                 neutralCount++
                 neutralValueSum += v
-                neutralSatSum += sat
             }
             continue
         }
@@ -101,7 +99,9 @@ fun extractThreeCoverColors(pixels: IntArray, fallbackSeed: String): CoverFluidP
         }.let { if (it < 0f) it + 360f else it }
 
         val idx = (hue / bucketWidth).toInt().coerceIn(0, bucketCount - 1)
-        val weight = 0.35f + sat * 1.4f + (1f - abs(v - 0.58f)) * 0.5f
+        val chroma = sat * v
+        val weight = (0.15f + sat * sat * 3.8f + chroma * 1.6f) *
+            (0.45f + 0.55f * (1f - abs(v - 0.60f)))
         val rad = Math.toRadians(hue.toDouble())
 
         weightSum[idx] += weight
@@ -132,9 +132,9 @@ fun extractThreeCoverColors(pixels: IntArray, fallbackSeed: String): CoverFluidP
 
     if (ranked.isEmpty()) {
         val avgV = if (neutralCount > 0) (neutralValueSum / neutralCount) else 0.56f
-        val base = hsvToColor(215f, 0.08f, avgV.coerceIn(0.32f, 0.62f))
-        val mid = hsvToColor(30f, 0.06f, (avgV + 0.14f).coerceIn(0.46f, 0.72f))
-        val hi = hsvToColor(210f, 0.05f, (avgV + 0.28f).coerceIn(0.68f, 0.88f))
+        val base = hsvToColor(215f, 0.14f, avgV.coerceIn(0.36f, 0.64f))
+        val mid = hsvToColor(32f, 0.12f, (avgV + 0.14f).coerceIn(0.48f, 0.76f))
+        val hi = hsvToColor(210f, 0.08f, (avgV + 0.28f).coerceIn(0.72f, 0.92f))
         return CoverFluidPalette(primary = base, secondary = mid, highlight = hi)
     }
 
@@ -146,50 +146,41 @@ fun extractThreeCoverColors(pixels: IntArray, fallbackSeed: String): CoverFluidP
     val primaryBucket = ranked.first()
     val primary = hsvToColor(
         hue = primaryBucket.hue,
-        sat = primaryBucket.sat.coerceIn(0.42f, 0.86f),
-        value = primaryBucket.value.coerceIn(0.50f, 0.82f),
+        sat = (primaryBucket.sat * 1.28f).coerceIn(0.62f, 0.96f),
+        value = (primaryBucket.value * 1.15f).coerceIn(0.62f, 0.94f),
     )
 
-    val secondaryBucket = ranked.firstOrNull { circularHueDist(it.hue, primaryBucket.hue) >= 36f }
-    val hasStrongNeutral = neutralCount >= totalOpaque * 0.18f
-    val secondary = when {
-        secondaryBucket != null -> hsvToColor(
+    val secondaryBucket = ranked.firstOrNull { circularHueDist(it.hue, primaryBucket.hue) >= 32f }
+    val secondary = if (secondaryBucket != null) {
+        hsvToColor(
             hue = secondaryBucket.hue,
-            sat = secondaryBucket.sat.coerceIn(0.36f, 0.82f),
-            value = secondaryBucket.value.coerceIn(0.48f, 0.80f),
+            sat = (secondaryBucket.sat * 1.24f).coerceIn(0.56f, 0.94f),
+            value = (secondaryBucket.value * 1.12f).coerceIn(0.56f, 0.90f),
         )
-        hasStrongNeutral -> {
-            val avgNeutralV = (neutralValueSum / neutralCount).coerceIn(0.44f, 0.70f)
-            val avgNeutralS = (neutralSatSum / neutralCount).coerceIn(0.06f, 0.18f)
-            hsvToColor(
-                hue = (primaryBucket.hue + 18f) % 360f,
-                sat = avgNeutralS,
-                value = avgNeutralV,
-            )
-        }
-        else -> hsvToColor(
-            hue = (primaryBucket.hue + 26f) % 360f,
-            sat = (primaryBucket.sat * 0.84f).coerceIn(0.34f, 0.78f),
-            value = (primaryBucket.value * 0.86f).coerceIn(0.42f, 0.74f),
+    } else {
+        hsvToColor(
+            hue = (primaryBucket.hue + 38f) % 360f,
+            sat = (primaryBucket.sat * 0.92f).coerceIn(0.54f, 0.90f),
+            value = (primaryBucket.value * 0.92f).coerceIn(0.50f, 0.82f),
         )
     }
 
-    val secondHue = secondaryBucket?.hue ?: ((primaryBucket.hue + 26f) % 360f)
+    val secondHue = secondaryBucket?.hue ?: ((primaryBucket.hue + 38f) % 360f)
     val highlightBucket = ranked.firstOrNull {
-        circularHueDist(it.hue, primaryBucket.hue) >= 30f &&
-            circularHueDist(it.hue, secondHue) >= 30f
+        circularHueDist(it.hue, primaryBucket.hue) >= 28f &&
+            circularHueDist(it.hue, secondHue) >= 28f
     }
     val highlight = if (highlightBucket != null) {
         hsvToColor(
             hue = highlightBucket.hue,
-            sat = highlightBucket.sat.coerceIn(0.28f, 0.68f),
-            value = highlightBucket.value.coerceIn(0.68f, 0.90f),
+            sat = (highlightBucket.sat * 1.15f).coerceIn(0.46f, 0.88f),
+            value = highlightBucket.value.coerceIn(0.78f, 0.98f),
         )
     } else {
         hsvToColor(
-            hue = (primaryBucket.hue + if (hasStrongNeutral) 352f else 32f) % 360f,
-            sat = (primaryBucket.sat * 0.52f).coerceIn(0.18f, 0.58f),
-            value = 0.84f,
+            hue = (primaryBucket.hue + 332f) % 360f,
+            sat = (primaryBucket.sat * 0.72f).coerceIn(0.38f, 0.76f),
+            value = 0.94f,
         )
     }
 
@@ -221,12 +212,12 @@ private fun hsvToColor(hue: Float, sat: Float, value: Float): Color {
 
 fun fallbackCoverFluidPalette(seed: String): CoverFluidPalette {
     val palettes = listOf(
-        CoverFluidPalette(Color(0xFF43A4B6), Color(0xFF4A6472), Color(0xFFE3A176)),
-        CoverFluidPalette(Color(0xFF8B4B7D), Color(0xFF3E3368), Color(0xFFD89CB4)),
-        CoverFluidPalette(Color(0xFF3E6BA8), Color(0xFF284166), Color(0xFF9AC2E6)),
-        CoverFluidPalette(Color(0xFFB8524A), Color(0xFF5D3A45), Color(0xFFE8B196)),
-        CoverFluidPalette(Color(0xFF398C78), Color(0xFF264950), Color(0xFF99D6C4)),
-        CoverFluidPalette(Color(0xFFA8703E), Color(0xFF59443A), Color(0xFFE6C8A5)),
+        CoverFluidPalette(Color(0xFF28C3DE), Color(0xFF3E6EF0), Color(0xFFFFB278)),
+        CoverFluidPalette(Color(0xFFD64C9E), Color(0xFF6A48D8), Color(0xFFFFA8CC)),
+        CoverFluidPalette(Color(0xFF3882FF), Color(0xFF2A4FB8), Color(0xFF7FD0FF)),
+        CoverFluidPalette(Color(0xFFE84F4A), Color(0xFF9C3064), Color(0xFFFFB482)),
+        CoverFluidPalette(Color(0xFF28C8A0), Color(0xFF256E9E), Color(0xFF92F2D6)),
+        CoverFluidPalette(Color(0xFFE89238), Color(0xFFB54E3E), Color(0xFFFFD88A)),
     )
     return palettes[abs(seed.hashCode()) % palettes.size]
 }
@@ -240,16 +231,19 @@ fun rememberCoverFluidColors(
     val cacheKey = remember(imageUrl) { imageUrl?.let(ArtworkCache::cacheKey).orEmpty() }
     var targetPalette by remember(cacheKey, fallbackSeed) {
         mutableStateOf(
-            if (cacheKey.isNotEmpty()) {
-                CoverFluidPaletteCache.get(cacheKey) ?: fallbackCoverFluidPalette(fallbackSeed)
-            } else {
-                fallbackCoverFluidPalette(fallbackSeed)
+            when {
+                cacheKey.isNotEmpty() -> CoverFluidPaletteCache.get(cacheKey)
+                    ?: CoverFluidPalette(Color(0xFF000000), Color(0xFF121212), Color(0xFF121212))
+                else -> CoverFluidPalette(Color(0xFF000000), Color(0xFF121212), Color(0xFF121212))
             },
         )
     }
 
     LaunchedEffect(imageUrl, cacheKey, fallbackSeed) {
-        if (imageUrl.isNullOrBlank() || cacheKey.isEmpty()) return@LaunchedEffect
+        if (imageUrl.isNullOrBlank() || cacheKey.isEmpty()) {
+            targetPalette = CoverFluidPalette(Color(0xFF000000), Color(0xFF121212), Color(0xFF121212))
+            return@LaunchedEffect
+        }
         CoverFluidPaletteCache.get(cacheKey)?.let { cached ->
             targetPalette = cached
             return@LaunchedEffect
@@ -257,7 +251,7 @@ fun rememberCoverFluidColors(
         val extracted = withContext(Dispatchers.Default) {
             runCatching {
                 val loader = SingletonImageLoader.get(context.applicationContext)
-                val request = ArtworkCache.buildRequest(context.applicationContext, imageUrl)
+                val request = ArtworkCache.buildRequest(context.applicationContext, imageUrl, tier = ArtworkTier.SMALL)
                     .newBuilder()
                     .allowHardware(false)
                     .size(48)
@@ -282,7 +276,7 @@ fun rememberCoverFluidColors(
         }
     }
 
-    val animSpec = tween<Color>(durationMillis = 900, easing = OneUiMotion.SineInOut80)
+    val animSpec = tween<Color>(durationMillis = 450, easing = OneUiMotion.StandardEasing)
     val c1 by animateColorAsState(targetPalette.primary, animSpec, label = "coverFluidC1")
     val c2 by animateColorAsState(targetPalette.secondary, animSpec, label = "coverFluidC2")
     val c3 by animateColorAsState(targetPalette.highlight, animSpec, label = "coverFluidC3")

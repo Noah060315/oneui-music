@@ -151,6 +151,8 @@ object HomeRowOrganizer {
     fun availableRows(feed: HomeFeedData, songVersionsOnly: Boolean = false): List<HomeRowDescriptor> {
         val rows = mutableListOf<HomeRowDescriptor>()
         val seenKeys = mutableSetOf<String>()
+        val seenTitles = mutableSetOf<String>()
+        val mixedIds = feed.mixedForYou.map { it.id }.toSet()
 
         val quickPicksItems = SongVersionFilter.filterCards(
             items = feed.quickPicks,
@@ -158,16 +160,19 @@ object HomeRowOrganizer {
             keepOriginalIfAllFiltered = true,
         )
         if (quickPicksItems.isNotEmpty()) {
+            val title = feed.quickPicksTitle.ifBlank { "Quick picks" }
             seenKeys += KEY_QUICK_PICKS
+            seenTitles += title.trim().lowercase()
             rows += HomeRowDescriptor(
                 key = KEY_QUICK_PICKS,
-                title = feed.quickPicksTitle.ifBlank { "Quick picks" },
+                title = title,
                 kind = HomeRowKind.QUICK_PICKS,
             )
         }
 
         if (feed.listenAgain.isNotEmpty()) {
             seenKeys += KEY_LISTEN_AGAIN
+            seenTitles += "listen again"
             rows += HomeRowDescriptor(
                 key = KEY_LISTEN_AGAIN,
                 title = "Listen again",
@@ -177,6 +182,7 @@ object HomeRowOrganizer {
 
         if (feed.mixedForYou.isNotEmpty()) {
             seenKeys += KEY_MIXED_FOR_YOU
+            seenTitles += "mixed for you"
             rows += HomeRowDescriptor(
                 key = KEY_MIXED_FOR_YOU,
                 title = "Mixed for you",
@@ -188,21 +194,39 @@ object HomeRowOrganizer {
             if (songVersionsOnly && SongVersionFilter.isVideoShelfTitle(section.title)) {
                 return@forEach
             }
-            val key = extraSectionKey(section.title)
-            if (seenKeys.add(key)) {
-                val filteredItems = SongVersionFilter.filterCards(
-                    items = section.items,
-                    songVersionsOnly = songVersionsOnly,
-                    keepOriginalIfAllFiltered = false,
-                )
-                if (filteredItems.isNotEmpty()) {
-                    rows += HomeRowDescriptor(
-                        key = key,
-                        title = section.title,
-                        kind = HomeRowKind.EXTRA_SECTION,
-                        section = section.copy(items = filteredItems),
-                    )
+            val filteredItems = SongVersionFilter.filterCards(
+                items = section.items,
+                songVersionsOnly = songVersionsOnly,
+                keepOriginalIfAllFiltered = false,
+            )
+            if (filteredItems.isEmpty()) return@forEach
+
+            var resolvedTitle = section.title.trim().ifBlank { "Recommended" }
+            val normalizedTitle = resolvedTitle.lowercase()
+            if (normalizedTitle in seenTitles) {
+                if (normalizedTitle == "mixed for you") {
+                    val overlap = filteredItems.count { it.id in mixedIds }
+                    if (overlap * 2 > filteredItems.size) {
+                        return@forEach
+                    }
+                    resolvedTitle = when {
+                        "personalized mixes" !in seenTitles -> "Personalized mixes"
+                        "more mixes for you" !in seenTitles -> "More mixes for you"
+                        else -> return@forEach
+                    }
+                } else {
+                    return@forEach
                 }
+            }
+            val key = extraSectionKey(resolvedTitle)
+            if (seenKeys.add(key)) {
+                seenTitles += resolvedTitle.lowercase()
+                rows += HomeRowDescriptor(
+                    key = key,
+                    title = resolvedTitle,
+                    kind = HomeRowKind.EXTRA_SECTION,
+                    section = section.copy(title = resolvedTitle, items = filteredItems),
+                )
             }
         }
 

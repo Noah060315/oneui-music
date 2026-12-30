@@ -30,7 +30,7 @@ object LocalAudioFormatMapper {
         val mime = mimeType?.lowercase().orEmpty()
         val ext = displayName?.substringAfterLast('.', "")?.lowercase().orEmpty()
         return when {
-            mime.contains("eac3-joc") || ext == "ec3" -> "Dolby Atmos"
+            mime.contains("eac3-joc") || ext == "ec3" -> "ATMOS"
             mime.contains("flac") || ext == "flac" -> "FLAC"
             mime.contains("alac") || ext == "alac" -> "ALAC"
             mime.contains("wav") || mime.contains("x-wav") || ext == "wav" -> "WAV"
@@ -170,5 +170,22 @@ class LocalMusicRepository(private val context: Context) {
         fun hasAudioPermission(context: Context): Boolean =
             ContextCompat.checkSelfPermission(context, requiredPermission()) ==
                 PackageManager.PERMISSION_GRANTED
+
+        fun isMediaStoreUriValid(context: Context, uriString: String): Boolean {
+            if (uriString.isBlank()) return false
+            val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return false
+            if (!uri.scheme.equals("content", ignoreCase = true)) return false
+            return runCatching {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(MediaStore.MediaColumns._ID),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    cursor.moveToFirst()
+                } ?: false
+            }.getOrDefault(false)
+        }
     }
 }

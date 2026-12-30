@@ -28,3 +28,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "OneUiMusic"
 include(":app")
+include(":playground")

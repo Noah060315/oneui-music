@@ -16,25 +16,11 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBackIosNew
-import androidx.compose.material.icons.rounded.Bookmark
-import androidx.compose.material.icons.rounded.BookmarkBorder
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.PersonAdd
-import androidx.compose.material.icons.rounded.PersonRemove
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.RemoveCircleOutline
-import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,18 +34,30 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.noah060315.oneuimusic.R
+import com.noah060315.oneuimusic.data.model.ArtistUiModel
 import com.noah060315.oneuimusic.data.model.DetailPageData
 import com.noah060315.oneuimusic.data.model.MediaKind
 import com.noah060315.oneuimusic.data.model.Track
 import com.noah060315.oneuimusic.data.model.formatDurationSeconds
 import com.noah060315.oneuimusic.ui.components.ArtworkCard
+import com.noah060315.oneuimusic.ui.components.ArtworkTier
+import com.noah060315.oneuimusic.ui.components.ClickableArtistsText
+import com.noah060315.oneuimusic.ui.components.OneUiDialog
 import com.noah060315.oneuimusic.ui.components.OneUiGroupedCard
+import com.noah060315.oneuimusic.ui.components.OneUiIcon
 import com.noah060315.oneuimusic.ui.components.OneUiInsetDivider
+import com.noah060315.oneuimusic.ui.components.OneUiLoadingIndicator
+import com.noah060315.oneuimusic.ui.components.OneUiText
+import com.noah060315.oneuimusic.ui.components.OneUiTextField
+import com.noah060315.oneuimusic.ui.components.oneUiDirectionalPress
 import com.noah060315.oneuimusic.ui.components.oneUiRecoilClickable
+import com.noah060315.oneuimusic.ui.components.rememberOneUiBottomContentPadding
 import com.noah060315.oneuimusic.ui.theme.OneUiMotion
 import com.noah060315.oneuimusic.ui.theme.OneUiShapes
 import com.noah060315.oneuimusic.ui.theme.OneUiSpacing
 import com.noah060315.oneuimusic.ui.theme.OneUiTheme
+import com.noah060315.oneuimusic.ui.theme.OneUiTokens
 
 @Composable
 fun DetailScreen(
@@ -70,6 +68,7 @@ fun DetailScreen(
     isSignedIn: Boolean = false,
     isSavedPlaylist: Boolean = false,
     isSubscribedArtist: Boolean = false,
+    hasMiniPlayer: Boolean = false,
     onBackClick: () -> Unit,
     onPlayAll: (List<Track>) -> Unit,
     onShufflePlay: (List<Track>) -> Unit,
@@ -79,69 +78,62 @@ fun DetailScreen(
     onRenamePlaylist: (String) -> Unit = {},
     onDeletePlaylist: () -> Unit = {},
     onRemoveTrack: (Track) -> Unit = {},
+    onLoadMore: () -> Unit = {},
+    onTrackLongPress: (Track) -> Unit = {},
+    onArtistClick: (ArtistUiModel) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = OneUiTheme.colors
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameText by remember(detail?.title) { mutableStateOf(detail?.title.orEmpty()) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    val bottomPadding = rememberOneUiBottomContentPadding(
+        showBottomNav = false,
+        hasMiniPlayer = hasMiniPlayer,
+    )
 
     if (showRenameDialog && detail != null) {
-        AlertDialog(
+        OneUiDialog(
             onDismissRequest = { showRenameDialog = false },
-            containerColor = colors.surface,
-            title = { Text("Rename playlist", color = colors.onSurfaceHighest) },
-            text = {
-                OutlinedTextField(
-                    value = renameText,
-                    onValueChange = { renameText = it },
-                    singleLine = true,
-                    label = { Text("Playlist name") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+            title = "Rename playlist",
+            confirmText = "Save",
+            confirmEnabled = renameText.trim().isNotEmpty(),
+            onConfirm = {
+                onRenamePlaylist(renameText.trim())
+                showRenameDialog = false
             },
-            confirmButton = {
-                TextButton(
-                    enabled = renameText.trim().isNotEmpty(),
-                    onClick = {
-                        onRenamePlaylist(renameText.trim())
-                        showRenameDialog = false
-                    },
-                ) { Text("Save", color = colors.primaryHigh) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRenameDialog = false }) {
-                    Text("Cancel", color = colors.onSurfaceLow)
-                }
-            },
-        )
+            dismissText = "Cancel",
+            onDismissAction = { showRenameDialog = false },
+        ) {
+            OneUiTextField(
+                value = renameText,
+                onValueChange = { renameText = it },
+                placeholder = "Playlist name",
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 
     if (showDeleteConfirm && detail != null) {
-        AlertDialog(
+        OneUiDialog(
             onDismissRequest = { showDeleteConfirm = false },
-            containerColor = colors.surface,
-            title = { Text("Delete playlist?", color = colors.onSurfaceHighest) },
-            text = {
-                Text(
-                    "Remove \"${detail.title}\" from your YouTube Music account?",
-                    color = colors.onSurfaceLow,
-                )
+            title = "Delete playlist?",
+            confirmText = "Delete",
+            confirmColor = colors.functionalRed,
+            onConfirm = {
+                showDeleteConfirm = false
+                onDeletePlaylist()
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showDeleteConfirm = false
-                        onDeletePlaylist()
-                    },
-                ) { Text("Delete", color = colors.functionalRed) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) {
-                    Text("Cancel", color = colors.onSurfaceLow)
-                }
-            },
-        )
+            dismissText = "Cancel",
+            onDismissAction = { showDeleteConfirm = false },
+        ) {
+            OneUiText(
+                text = "Remove \"${detail.title}\" from your YouTube Music account?",
+                color = colors.onSurfaceLow,
+                fontSize = 14.5.sp,
+            )
+        }
     }
 
     Column(
@@ -150,7 +142,7 @@ fun DetailScreen(
             .background(colors.background)
             .statusBarsPadding(),
     ) {
-        // Top Navigation Bar
+        // Top Navigation Bar (max 3 action icons)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -168,15 +160,15 @@ fun DetailScreen(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.ArrowBackIosNew,
+                OneUiIcon(
+                    resId = R.drawable.ic_oui_back,
                     contentDescription = "Back",
                     tint = colors.onSurfaceHighest,
-                    modifier = Modifier.size(19.dp),
+                    modifier = Modifier.size(22.dp),
                 )
             }
             Spacer(modifier = Modifier.width(4.dp))
-            Text(
+            OneUiText(
                 text = detail?.kind?.name?.lowercase()?.replaceFirstChar { it.uppercase() } ?: "",
                 color = colors.onSurfaceLow,
                 fontSize = 15.sp,
@@ -198,8 +190,8 @@ fun DetailScreen(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Edit,
+                    OneUiIcon(
+                        resId = R.drawable.ic_oui_edit_outline,
                         contentDescription = "Rename playlist",
                         tint = colors.onSurfaceHigh,
                         modifier = Modifier.size(21.dp),
@@ -216,8 +208,8 @@ fun DetailScreen(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
+                    OneUiIcon(
+                        resId = R.drawable.ic_oui_delete_outline,
                         contentDescription = "Delete playlist",
                         tint = colors.functionalRed,
                         modifier = Modifier.size(22.dp),
@@ -234,7 +226,10 @@ fun DetailScreen(
                         .weight(1f),
                     contentAlignment = Alignment.Center,
                 ) {
-                    CircularProgressIndicator(color = colors.primary)
+                    OneUiLoadingIndicator(
+                        color = colors.primary,
+                        modifier = Modifier.size(32.dp),
+                    )
                 }
             }
             errorMessage != null || detail == null -> {
@@ -245,7 +240,7 @@ fun DetailScreen(
                         .padding(24.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
+                    OneUiText(
                         text = errorMessage ?: "Unable to load page",
                         color = colors.onSurfaceLowest,
                         fontSize = 15.sp,
@@ -258,13 +253,28 @@ fun DetailScreen(
                     !detail.id.startsWith("section_") &&
                     detail.id !in setOf("LM", "local_liked", "history", "offline_local")
                 val showSubscribeArtist = detail.kind == MediaKind.ARTIST
+                val detailListState = rememberLazyListState()
+                val shouldLoadMore by remember(detail.hasMore, detail.isLoadingMore, detail.tracks.size) {
+                    derivedStateOf {
+                        if (!detail.hasMore || detail.isLoadingMore) return@derivedStateOf false
+                        val total = detailListState.layoutInfo.totalItemsCount
+                        val lastVisible = detailListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                        total > 0 && lastVisible >= total - 5
+                    }
+                }
+                LaunchedEffect(shouldLoadMore) {
+                    if (shouldLoadMore) {
+                        onLoadMore()
+                    }
+                }
 
                 LazyColumn(
+                    state = detailListState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
                         start = OneUiSpacing.ScreenHorizontal,
                         end = OneUiSpacing.ScreenHorizontal,
-                        bottom = OneUiSpacing.BottomListClearance,
+                        bottom = bottomPadding,
                     ),
                 ) {
                     item(key = "hero") {
@@ -280,9 +290,10 @@ fun DetailScreen(
                                 size = 196.dp,
                                 shape = if (detail.kind == MediaKind.ARTIST) OneUiShapes.Pill else OneUiShapes.SectionCard,
                                 labelSize = 18.sp,
+                                tier = ArtworkTier.LARGE,
                             )
                             Spacer(modifier = Modifier.height(18.dp))
-                            Text(
+                            OneUiText(
                                 text = detail.title,
                                 color = colors.onSurfaceHighest,
                                 fontSize = 23.sp,
@@ -291,8 +302,20 @@ fun DetailScreen(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            if (detail.kind == MediaKind.ALBUM && detail.artists.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                ClickableArtistsText(
+                                    artists = detail.artists,
+                                    onArtistClick = onArtistClick,
+                                    fallbackText = detail.subtitle,
+                                    color = colors.primaryHigh,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 2,
+                                )
+                            }
                             Spacer(modifier = Modifier.height(4.dp))
-                            Text(
+                            OneUiText(
                                 text = detail.subtitle,
                                 color = colors.onSurfaceLowest,
                                 fontSize = 14.sp,
@@ -302,7 +325,7 @@ fun DetailScreen(
                             )
                             detail.description?.takeIf { it.isNotBlank() }?.let { desc ->
                                 Spacer(modifier = Modifier.height(8.dp))
-                                Text(
+                                OneUiText(
                                     text = desc,
                                     color = colors.muted,
                                     fontSize = 13.sp,
@@ -316,29 +339,29 @@ fun DetailScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                // Play All pill in One UI Primary Blue
+                                // Play All pill in One UI Active Playing Blue
                                 Row(
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(48.dp)
                                         .testTag("detail_play_all_button")
-                                        .oneUiRecoilClickable(
-                                            scaleDown = OneUiMotion.RecoilButtonScale,
+                                        .oneUiDirectionalPress(
+                                            scaleDown = 0.96f,
                                             shape = OneUiShapes.Pill,
                                             onClick = { onPlayAll(detail.tracks) },
                                         )
-                                        .background(colors.primary, OneUiShapes.Pill),
+                                        .background(OneUiTokens.ActivePlayingBlue, OneUiShapes.Pill),
                                     horizontalArrangement = Arrangement.Center,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PlayArrow,
+                                    OneUiIcon(
+                                        resId = R.drawable.ic_oui_control_play,
                                         contentDescription = null,
                                         tint = Color.White,
-                                        modifier = Modifier.size(22.dp),
+                                        modifier = Modifier.size(20.dp),
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
+                                    OneUiText(
                                         text = "Play",
                                         color = Color.White,
                                         fontSize = 15.5.sp,
@@ -352,8 +375,8 @@ fun DetailScreen(
                                         .weight(1f)
                                         .height(48.dp)
                                         .testTag("detail_shuffle_button")
-                                        .oneUiRecoilClickable(
-                                            scaleDown = OneUiMotion.RecoilButtonScale,
+                                        .oneUiDirectionalPress(
+                                            scaleDown = 0.96f,
                                             shape = OneUiShapes.Pill,
                                             onClick = { onShufflePlay(detail.tracks) },
                                         )
@@ -361,14 +384,14 @@ fun DetailScreen(
                                     horizontalArrangement = Arrangement.Center,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Shuffle,
+                                    OneUiIcon(
+                                        resId = R.drawable.ic_oui_shuffle,
                                         contentDescription = null,
                                         tint = colors.onSurfaceHighest,
-                                        modifier = Modifier.size(20.dp),
+                                        modifier = Modifier.size(19.dp),
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
+                                    OneUiText(
                                         text = "Shuffle",
                                         color = colors.onSurfaceHighest,
                                         fontSize = 15.5.sp,
@@ -388,11 +411,11 @@ fun DetailScreen(
                                     isSignedIn -> "Save to library"
                                     else -> "Sign in to save"
                                 }
-                                val icon = when {
-                                    showSubscribeArtist && active -> Icons.Rounded.PersonRemove
-                                    showSubscribeArtist -> Icons.Rounded.PersonAdd
-                                    active -> Icons.Rounded.Bookmark
-                                    else -> Icons.Rounded.BookmarkBorder
+                                val iconRes = when {
+                                    showSubscribeArtist && active -> R.drawable.ic_oui_selected
+                                    showSubscribeArtist -> R.drawable.ic_oui_add
+                                    active -> R.drawable.ic_oui_bookmark
+                                    else -> R.drawable.ic_oui_bookmark_outline
                                 }
                                 Row(
                                     modifier = Modifier
@@ -413,14 +436,14 @@ fun DetailScreen(
                                     horizontalArrangement = Arrangement.Center,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Icon(
-                                        imageVector = icon,
+                                    OneUiIcon(
+                                        resId = iconRes,
                                         contentDescription = null,
                                         tint = if (active) colors.primaryHigh else colors.onSurfaceHighest,
                                         modifier = Modifier.size(19.dp),
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
+                                    OneUiText(
                                         text = label,
                                         color = if (active) colors.primaryHigh else colors.onSurfaceHighest,
                                         fontSize = 14.5.sp,
@@ -445,7 +468,7 @@ fun DetailScreen(
                                     topStart = OneUiShapes.SectionCardCorner,
                                     topEnd = OneUiShapes.SectionCardCorner,
                                 )
-                                idx == lastIdx -> RoundedCornerShape(
+                                idx == lastIdx && !detail.isLoadingMore -> RoundedCornerShape(
                                     bottomStart = OneUiShapes.SectionCardCorner,
                                     bottomEnd = OneUiShapes.SectionCardCorner,
                                 )
@@ -459,14 +482,16 @@ fun DetailScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .oneUiRecoilClickable(
-                                            scaleDown = OneUiMotion.RecoilListScale,
+                                        .oneUiDirectionalPress(
+                                            scaleDown = 0.98f,
+                                            maxTiltDegrees = 2f,
                                             shape = rowShape,
                                             onClick = { onTrackClick(track, detail.tracks) },
+                                            onLongClick = { onTrackLongPress(track) },
                                         )
                                         .padding(
                                             start = 16.dp,
-                                            end = if (detail.isUserEditablePlaylist) 4.dp else 16.dp,
+                                            end = 4.dp,
                                             top = 10.dp,
                                             bottom = 10.dp,
                                         ),
@@ -479,10 +504,11 @@ fun DetailScreen(
                                             size = 48.dp,
                                             shape = OneUiShapes.MiniThumb,
                                             labelSize = 9.sp,
+                                            tier = ArtworkTier.SMALL,
                                         )
                                         Spacer(modifier = Modifier.width(12.dp))
                                     } else {
-                                        Text(
+                                        OneUiText(
                                             text = "${idx + 1}",
                                             color = if (isCurrent) colors.primaryHigh else colors.muted,
                                             fontSize = 14.sp,
@@ -491,7 +517,7 @@ fun DetailScreen(
                                         )
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
+                                        OneUiText(
                                             text = track.title,
                                             color = if (isCurrent) colors.primaryHigh else colors.onSurfaceHighest,
                                             fontSize = 15.5.sp,
@@ -500,16 +526,28 @@ fun DetailScreen(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Spacer(modifier = Modifier.height(2.dp))
-                                        Text(
-                                            text = track.artist,
-                                            color = colors.onSurfaceLowest,
-                                            fontSize = 13.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                        val rowArtists = remember(track) { track.resolvedArtists() }
+                                        if (rowArtists.isNotEmpty()) {
+                                            ClickableArtistsText(
+                                                artists = rowArtists,
+                                                onArtistClick = onArtistClick,
+                                                fallbackText = track.artist,
+                                                color = colors.onSurfaceLowest,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                            )
+                                        } else {
+                                            OneUiText(
+                                                text = track.artist,
+                                                color = colors.onSurfaceLowest,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    OneUiText(
                                         text = formatDurationSeconds(track.durationSeconds),
                                         color = colors.muted,
                                         fontSize = 13.sp,
@@ -517,7 +555,7 @@ fun DetailScreen(
                                     if (detail.isUserEditablePlaylist && !track.playlistSetVideoId.isNullOrBlank()) {
                                         Box(
                                             modifier = Modifier
-                                                .size(48.dp)
+                                                .size(44.dp)
                                                 .oneUiRecoilClickable(
                                                     scaleDown = OneUiMotion.RecoilButtonScale,
                                                     shape = OneUiShapes.Pill,
@@ -525,17 +563,58 @@ fun DetailScreen(
                                                 ),
                                             contentAlignment = Alignment.Center,
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.RemoveCircleOutline,
+                                            OneUiIcon(
+                                                resId = R.drawable.ic_oui_remove_outline,
                                                 contentDescription = "Remove ${track.title} from playlist",
                                                 tint = colors.muted,
                                                 modifier = Modifier.size(20.dp),
                                             )
                                         }
                                     }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .oneUiRecoilClickable(
+                                                scaleDown = OneUiMotion.RecoilButtonScale,
+                                                shape = OneUiShapes.Pill,
+                                                onClick = { onTrackLongPress(track) },
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        OneUiIcon(
+                                            resId = R.drawable.ic_oui_more,
+                                            contentDescription = "More options for ${track.title}",
+                                            tint = colors.muted,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
                                 }
                                 if (idx < lastIdx) {
                                     OneUiInsetDivider(startInset = if (showTrackArt) 76.dp else 42.dp)
+                                }
+                            }
+                        }
+
+                        if (detail.isLoadingMore) {
+                            item(key = "detail_loading_more") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(
+                                            colors.surface,
+                                            shape = RoundedCornerShape(
+                                                bottomStart = OneUiShapes.SectionCardCorner,
+                                                bottomEnd = OneUiShapes.SectionCardCorner,
+                                            ),
+                                        )
+                                        .padding(vertical = 18.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    OneUiLoadingIndicator(
+                                        color = colors.primary,
+                                        strokeWidth = 2.5.dp,
+                                        modifier = Modifier.size(24.dp),
+                                    )
                                 }
                             }
                         }
@@ -547,7 +626,7 @@ fun DetailScreen(
                                     .padding(horizontal = 24.dp, vertical = 48.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text(
+                                OneUiText(
                                     text = if (detail.id == "offline_local") {
                                         "No audio files found on this device."
                                     } else {

@@ -177,4 +177,37 @@ class HomeRowAndSongFilterTest {
         assertFalse(HomeRowLayout.shouldUseCompactGrid(4))
         assertTrue(HomeRowLayout.shouldUseCompactGrid(5))
     }
+
+    @Test
+    fun availableRowsDropsOverlappingAndRenamesDistinctMixedForYouExtras() {
+        val feed = HomeFeedData(
+            banners = emptyList(),
+            chips = emptyList(),
+            quickPicksTitle = "Quick picks",
+            quickPicks = emptyList(),
+            listenAgain = emptyList(),
+            mixedForYou = listOf(
+                card("mix1", "Mix 1", kind = MediaKind.PLAYLIST),
+                card("mix2", "Mix 2", kind = MediaKind.PLAYLIST),
+            ),
+            extraSections = listOf(
+                FeedSection(
+                    title = "Mixed for you",
+                    items = listOf(
+                        card("mix1", "Mix 1", kind = MediaKind.PLAYLIST),
+                        card("mix2", "Mix 2", kind = MediaKind.PLAYLIST),
+                    ),
+                ),
+                FeedSection(
+                    title = "Mixed for you",
+                    items = listOf(
+                        card("mix3", "Mix 3", kind = MediaKind.PLAYLIST),
+                        card("mix4", "Mix 4", kind = MediaKind.PLAYLIST),
+                    ),
+                ),
+            ),
+        )
+        val rows = HomeRowOrganizer.availableRows(feed, songVersionsOnly = false)
+        assertEquals(listOf("Mixed for you", "Personalized mixes"), rows.map { it.title })
+    }
 }

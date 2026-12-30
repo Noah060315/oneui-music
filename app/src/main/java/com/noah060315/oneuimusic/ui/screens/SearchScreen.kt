@@ -20,13 +20,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBackIosNew
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -34,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -42,16 +36,27 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.metrolist.innertubex.pages.SearchFilter
+import com.noah060315.oneuimusic.R
+import com.noah060315.oneuimusic.data.model.ArtistUiModel
 import com.noah060315.oneuimusic.data.model.MediaCardItem
+import com.noah060315.oneuimusic.data.model.MediaKind
 import com.noah060315.oneuimusic.ui.components.ArtworkCard
+import com.noah060315.oneuimusic.ui.components.ArtworkTier
+import com.noah060315.oneuimusic.ui.components.ClickableArtistsText
 import com.noah060315.oneuimusic.ui.components.OneUiGroupedCard
+import com.noah060315.oneuimusic.ui.components.OneUiIcon
 import com.noah060315.oneuimusic.ui.components.OneUiInsetDivider
+import com.noah060315.oneuimusic.ui.components.OneUiLoadingIndicator
 import com.noah060315.oneuimusic.ui.components.OneUiPillPlayButton
+import com.noah060315.oneuimusic.ui.components.OneUiText
+import com.noah060315.oneuimusic.ui.components.oneUiDirectionalPress
 import com.noah060315.oneuimusic.ui.components.oneUiRecoilClickable
+import com.noah060315.oneuimusic.ui.components.rememberOneUiBottomContentPadding
 import com.noah060315.oneuimusic.ui.theme.OneUiMotion
 import com.noah060315.oneuimusic.ui.theme.OneUiShapes
 import com.noah060315.oneuimusic.ui.theme.OneUiSpacing
 import com.noah060315.oneuimusic.ui.theme.OneUiTheme
+import com.noah060315.oneuimusic.ui.theme.SamsungSansFontFamily
 
 data class SearchFilterOption(
     val label: String,
@@ -75,16 +80,23 @@ fun SearchScreen(
     errorMessage: String?,
     currentPlayingTrackId: String?,
     isPlaying: Boolean,
+    hasMiniPlayer: Boolean = false,
     onQueryChange: (String) -> Unit,
     onSubmitSearch: () -> Unit,
     onSelectFilter: (SearchFilter?) -> Unit,
     onResultClick: (MediaCardItem) -> Unit,
     onPlayResult: (MediaCardItem, List<MediaCardItem>) -> Unit,
+    onResultLongPress: (MediaCardItem) -> Unit = {},
+    onArtistClick: (ArtistUiModel) -> Unit = {},
     onBackClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = OneUiTheme.colors
     val focusRequester = remember { FocusRequester() }
+    val bottomPadding = rememberOneUiBottomContentPadding(
+        showBottomNav = false,
+        hasMiniPlayer = hasMiniPlayer,
+    )
 
     LaunchedEffect(Unit) {
         if (query.isEmpty()) {
@@ -118,11 +130,11 @@ fun SearchScreen(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.ArrowBackIosNew,
+                OneUiIcon(
+                    resId = R.drawable.ic_oui_back,
                     contentDescription = "Back",
                     tint = colors.onSurfaceHighest,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(20.dp),
                 )
             }
             Spacer(modifier = Modifier.width(6.dp))
@@ -131,7 +143,7 @@ fun SearchScreen(
                 contentAlignment = Alignment.CenterStart,
             ) {
                 if (query.isEmpty()) {
-                    Text(
+                    OneUiText(
                         text = "Search songs, artists, albums",
                         color = colors.onSurfaceLowest,
                         fontSize = 15.5.sp,
@@ -145,6 +157,7 @@ fun SearchScreen(
                     textStyle = TextStyle(
                         color = colors.onSurfaceHighest,
                         fontSize = 16.sp,
+                        fontFamily = SamsungSansFontFamily,
                         fontWeight = FontWeight.Normal,
                     ),
                     cursorBrush = SolidColor(colors.primary),
@@ -166,16 +179,16 @@ fun SearchScreen(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
+                    OneUiIcon(
+                        resId = R.drawable.ic_oui_close,
                         contentDescription = "Clear search",
                         tint = colors.onSurfaceLow,
                         modifier = Modifier.size(19.dp),
                     )
                 }
             } else {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
+                OneUiIcon(
+                    resId = R.drawable.ic_oui_search,
                     contentDescription = null,
                     tint = colors.onSurfaceLowest,
                     modifier = Modifier
@@ -207,9 +220,9 @@ fun SearchScreen(
                         .padding(horizontal = 16.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
+                    OneUiText(
                         text = option.label,
-                        color = if (isSelected) colors.onSurfaceHighest else colors.onSurfaceLow,
+                        color = if (isSelected) Color.White else colors.onSurfaceLow,
                         fontSize = 14.sp,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                     )
@@ -227,7 +240,10 @@ fun SearchScreen(
                         .weight(1f),
                     contentAlignment = Alignment.Center,
                 ) {
-                    CircularProgressIndicator(color = colors.primary)
+                    OneUiLoadingIndicator(
+                        color = colors.primary,
+                        modifier = Modifier.size(32.dp),
+                    )
                 }
             }
             errorMessage != null -> {
@@ -237,7 +253,7 @@ fun SearchScreen(
                         .padding(24.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
+                    OneUiText(
                         text = errorMessage,
                         color = colors.onSurfaceLowest,
                         fontSize = 14.sp,
@@ -252,7 +268,7 @@ fun SearchScreen(
                         .padding(bottom = 120.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
+                    OneUiText(
                         text = if (query.isBlank()) "Search YouTube Music via InnerTubeX" else "No results found",
                         color = colors.onSurfaceLowest,
                         fontSize = 15.sp,
@@ -265,7 +281,7 @@ fun SearchScreen(
                         start = OneUiSpacing.ScreenHorizontal,
                         end = OneUiSpacing.ScreenHorizontal,
                         top = 6.dp,
-                        bottom = OneUiSpacing.BottomListClearance,
+                        bottom = bottomPadding,
                     ),
                 ) {
                     item(key = "results_card") {
@@ -275,10 +291,12 @@ fun SearchScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .oneUiRecoilClickable(
-                                            scaleDown = OneUiMotion.RecoilListScale,
+                                        .oneUiDirectionalPress(
+                                            scaleDown = 0.98f,
+                                            maxTiltDegrees = 2f,
                                             shape = androidx.compose.foundation.shape.RoundedCornerShape(0.dp),
                                             onClick = { onResultClick(item) },
+                                            onLongClick = { onResultLongPress(item) },
                                         )
                                         .padding(horizontal = 14.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -288,10 +306,11 @@ fun SearchScreen(
                                         title = item.title,
                                         size = 50.dp,
                                         shape = OneUiShapes.MiniThumb,
+                                        tier = ArtworkTier.SMALL,
                                     )
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
+                                        OneUiText(
                                             text = item.title,
                                             color = colors.onSurfaceHighest,
                                             fontSize = 15.sp,
@@ -300,13 +319,31 @@ fun SearchScreen(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Spacer(modifier = Modifier.height(2.dp))
-                                        Text(
-                                            text = item.subtitle,
-                                            color = colors.onSurfaceLowest,
-                                            fontSize = 13.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                        val rowArtists = remember(item) {
+                                            if (item.kind == MediaKind.SONG || item.kind == MediaKind.ALBUM) {
+                                                item.resolvedArtists()
+                                            } else {
+                                                emptyList()
+                                            }
+                                        }
+                                        if (rowArtists.isNotEmpty()) {
+                                            ClickableArtistsText(
+                                                artists = rowArtists,
+                                                onArtistClick = onArtistClick,
+                                                fallbackText = item.subtitle,
+                                                color = colors.onSurfaceLowest,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                            )
+                                        } else {
+                                            OneUiText(
+                                                text = item.subtitle,
+                                                color = colors.onSurfaceLowest,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
                                     Spacer(modifier = Modifier.width(8.dp))
                                     OneUiPillPlayButton(

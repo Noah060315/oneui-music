@@ -12,12 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.WifiOff
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.noah060315.oneuimusic.R
 import com.noah060315.oneuimusic.ui.theme.OneUiMotion
 import com.noah060315.oneuimusic.ui.theme.OneUiShapes
 import com.noah060315.oneuimusic.ui.theme.OneUiSpacing
@@ -59,15 +54,15 @@ fun OneUiNoNetworkEmptyState(
                 .background(colors.surfaceContainer),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = Icons.Rounded.WifiOff,
+            OneUiIcon(
+                resId = R.drawable.ic_oui_wifi_no_connection,
                 contentDescription = null,
                 tint = colors.primaryHigh,
                 modifier = Modifier.size(30.dp),
             )
         }
         Spacer(modifier = Modifier.height(18.dp))
-        Text(
+        OneUiText(
             text = if (isOnline) "Couldn't load feed" else "No network available",
             color = colors.onSurfaceHighest,
             fontSize = 20.sp,
@@ -75,7 +70,7 @@ fun OneUiNoNetworkEmptyState(
             textAlign = TextAlign.Center,
         )
         Spacer(modifier = Modifier.height(8.dp))
-        Text(
+        OneUiText(
             text = if (isOnline) {
                 "Try refreshing or listen to music stored on this device."
             } else {
@@ -102,14 +97,14 @@ fun OneUiNoNetworkEmptyState(
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = Icons.Rounded.LibraryMusic,
+            OneUiIcon(
+                resId = R.drawable.ic_oui_audio_outline,
                 contentDescription = null,
                 tint = Color.White,
                 modifier = Modifier.size(19.dp),
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Text(
+            OneUiText(
                 text = "Open offline library",
                 color = Color.White,
                 fontSize = 15.sp,
@@ -131,14 +126,14 @@ fun OneUiNoNetworkEmptyState(
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Refresh,
+            OneUiIcon(
+                resId = R.drawable.ic_oui_refresh,
                 contentDescription = null,
                 tint = colors.onSurfaceHighest,
                 modifier = Modifier.size(19.dp),
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Text(
+            OneUiText(
                 text = "Retry",
                 color = colors.onSurfaceHighest,
                 fontSize = 15.sp,
@@ -166,14 +161,14 @@ fun OneUiOfflineBanner(
             .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = Icons.Rounded.WifiOff,
+        OneUiIcon(
+            resId = R.drawable.ic_oui_wifi_no_connection,
             contentDescription = null,
             tint = colors.onSurfaceLow,
             modifier = Modifier.size(18.dp),
         )
         Spacer(modifier = Modifier.width(10.dp))
-        Text(
+        OneUiText(
             text = "Offline • Last loaded feed",
             color = colors.onSurfaceLow,
             fontSize = 13.sp,
@@ -192,7 +187,7 @@ fun OneUiOfflineBanner(
                 .padding(horizontal = 12.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text(
+            OneUiText(
                 text = "Local music",
                 color = colors.primaryHigh,
                 fontSize = 13.sp,

@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Samsung Music</string>
+    <string name="app_name">Music</string>
     <string name="notification_channel_name">Playback</string>
-    <string name="notification_channel_description">Media playback controls for Samsung Music</string>
+    <string name="notification_channel_description">Media playback controls for Music</string>
+    <string name="widget_player_label">Player</string>
+    <string name="widget_player_queue_label">Player and queue</string>
 </resources>

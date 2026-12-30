@@ -111,7 +111,7 @@ class MusicMapperTest {
         assertEquals(MusicMapper.FOR_YOU_CHIP_ID, mapped.chips[0].id)
         assertEquals("For you", mapped.chips[0].label)
         assertNull(mapped.chips[0].params)
-        assertEquals("Energise", mapped.chips[1].label)
+        assertEquals("Energize", mapped.chips[1].label)
         assertEquals("p_energy", mapped.chips[1].params)
         assertEquals("Relax", mapped.chips[2].label)
         assertEquals("p_relax", mapped.chips[2].params)
@@ -211,16 +211,24 @@ class MusicMapperTest {
         assertEquals(5, slides.size)
         assertEquals("MOST LISTENED", slides[0].kicker)
         assertEquals("Lose Control", slides[0].title)
-        assertEquals("RECOMMENDED PLAYLIST", slides[1].kicker)
+        assertEquals("RECOMMENDED", slides[1].kicker)
         assertEquals("Daily Discover Mix", slides[1].title)
         assertEquals("TRENDING", slides[2].kicker)
         assertEquals("Viral Track", slides[2].title)
         assertEquals("FEATURED ALBUM", slides[3].kicker)
         assertEquals("No Angel", slides[3].title)
+        assertEquals("1999", slides[3].footerTitle)
+        assertEquals("Album", slides[3].footerSubtitle)
         assertEquals("QUICK PICK", slides[4].kicker)
         assertTrue(slides.all { it.featuredItem != null })
         assertTrue(slides.all { !it.thumbnailUrl.isNullOrBlank() })
-        assertTrue(slides.all { it.footerTitle.isNotBlank() && it.footerSubtitle.isNotBlank() })
+        assertTrue(
+            slides.all {
+                it.footerTitle != it.subtitle &&
+                    it.footerSubtitle != it.subtitle &&
+                    (it.footerSubtitle.isEmpty() || !it.footerSubtitle.equals(it.footerTitle, ignoreCase = true))
+            },
+        )
         assertEquals(5, slides.map { it.featuredItem!!.id }.toSet().size)
     }
 
@@ -237,8 +245,60 @@ class MusicMapperTest {
         assertEquals(MusicMapper.FOR_YOU_CHIP_ID, reordered[0].id)
         assertEquals("For you", reordered[0].label)
         assertNull(reordered[0].params)
-        assertEquals("Energise", reordered[1].label)
+        assertEquals("Energize", reordered[1].label)
         assertEquals("Relax", reordered[2].label)
         assertTrue(MusicMapper.ensureForYouFirst(emptyList()).isEmpty())
+    }
+
+    @Test
+    fun deduplicatesMoodTilesAndStandardizesEnergizeSpelling() {
+        val raw = listOfNotNull(
+            BrowseLink(id = "m1", title = "Chill", params = "p1").toMediaCardItem(),
+            BrowseLink(id = "m2", title = "chill", params = "p2").toMediaCardItem(),
+            BrowseLink(id = "m3", title = "Energise", params = "p3").toMediaCardItem(),
+            BrowseLink(id = "m4", title = "Energize", params = "p4").toMediaCardItem(),
+            BrowseLink(id = "m5", title = "Sleep", params = "p5").toMediaCardItem(),
+        )
+        val deduped = MusicMapper.deduplicateMoodTiles(raw)
+        assertEquals(listOf("Chill", "Energize", "Sleep"), deduped.map { it.title })
+    }
+
+    @Test
+    fun mapHomePageDropsOverlappingAndRenamesDistinctDuplicateMixedForYouSections() {
+        val page = BrowsePage(
+            title = "Home",
+            chips = emptyList(),
+            sections = listOf(
+                Section(
+                    title = "Listen again",
+                    items = listOf(SongItem("s1", "Track 1", null, listOf(ArtistRef("Artist 1", null)))),
+                ),
+                Section(
+                    title = "Mixed for you",
+                    items = listOf(
+                        PlaylistItem("VLPL1", "Mix One", null),
+                        PlaylistItem("VLPL2", "Mix Two", null),
+                    ),
+                ),
+                Section(
+                    title = "Mixed for you",
+                    items = listOf(
+                        PlaylistItem("VLPL1", "Mix One", null),
+                        PlaylistItem("VLPL2", "Mix Two", null),
+                    ),
+                ),
+                Section(
+                    title = "Mixed for you",
+                    items = listOf(
+                        PlaylistItem("VLPL3", "Mix Three", null),
+                        PlaylistItem("VLPL4", "Mix Four", null),
+                    ),
+                ),
+            ),
+            continuation = null,
+        )
+        val mapped = MusicMapper.mapHomePage(page)
+        assertEquals(listOf("Personalized mixes"), mapped.extraSections.map { it.title })
+        assertEquals(listOf("PL3", "PL4"), mapped.extraSections.first().items.map { it.playlistId })
     }
 }

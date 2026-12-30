@@ -65,4 +65,30 @@ object QueueManager {
         val remaining = (0 until size).filterNot { it == safeAnchor }.shuffled(random)
         return listOf(safeAnchor) + remaining
     }
+
+    fun shouldExtendDynamicQueue(
+        autoplayEnabled: Boolean,
+        isLocalTrack: Boolean,
+        queueSize: Int,
+        currentIndex: Int,
+        force: Boolean = false,
+        maxQueueSize: Int = 200,
+        prefetchThreshold: Int = 3,
+    ): Boolean {
+        if (!autoplayEnabled || isLocalTrack || queueSize >= maxQueueSize) return false
+        if (force || queueSize <= 1) return true
+        val remaining = (queueSize - 1) - currentIndex.coerceIn(0, queueSize - 1)
+        return remaining <= prefetchThreshold
+    }
+
+    fun mergeUniqueAutoplayTracks(
+        existingIds: Set<String>,
+        dislikedIds: Set<String>,
+        candidateIds: List<String>,
+    ): List<String> {
+        val seen = existingIds.toMutableSet()
+        return candidateIds.filter { id ->
+            id.isNotBlank() && id !in dislikedIds && seen.add(id)
+        }
+    }
 }

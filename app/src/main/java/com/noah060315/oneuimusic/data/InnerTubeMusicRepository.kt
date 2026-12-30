@@ -23,6 +23,7 @@ import com.metrolist.innertubex.models.YouTubeClient
 import com.metrolist.innertubex.models.response.AccountMenuResponse
 import com.metrolist.innertubex.models.response.AccountsListResponse
 import com.metrolist.innertubex.models.response.CreatePlaylistResponse
+import com.metrolist.innertubex.models.response.PlayerResponse
 import com.metrolist.innertubex.pages.AlbumItem
 import com.metrolist.innertubex.pages.ArtistItem
 import com.metrolist.innertubex.pages.BrowsePage
@@ -37,6 +38,7 @@ import com.metrolist.innertubex.pages.artistPage
 import com.metrolist.innertubex.pages.browsePage
 import com.metrolist.innertubex.pages.lyrics
 import com.metrolist.innertubex.pages.moreItems
+import com.metrolist.innertubex.pages.moreQueue
 import com.metrolist.innertubex.pages.moreSections
 import com.metrolist.innertubex.pages.playlistPage
 import com.metrolist.innertubex.pages.searchPage
@@ -50,6 +52,8 @@ import com.noah060315.oneuimusic.data.model.AccountOption
 import com.noah060315.oneuimusic.data.model.AccountProfile
 import com.noah060315.oneuimusic.data.model.AccountSession
 import com.noah060315.oneuimusic.data.model.AccountState
+import com.noah060315.oneuimusic.data.model.ArtistPageData
+import com.noah060315.oneuimusic.data.model.ArtistUiModel
 import com.noah060315.oneuimusic.data.model.AuthValidation
 import com.noah060315.oneuimusic.data.model.DetailPageData
 import com.noah060315.oneuimusic.data.model.DiscoverFeedData
@@ -61,6 +65,7 @@ import com.noah060315.oneuimusic.data.model.MoodChip
 import com.noah060315.oneuimusic.data.model.PreferredAudioQuality
 import com.noah060315.oneuimusic.data.model.TimedLyricLine
 import com.noah060315.oneuimusic.data.model.Track
+import com.noah060315.oneuimusic.player.LightweightPlaybackTracking
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
@@ -87,7 +92,16 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Cache
+import okhttp3.CacheControl
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import java.io.File
@@ -105,6 +119,12 @@ data class ResolvedPlayableStream(
     val resolutionNote: String? = null,
 )
 
+data class PlaylistContinuationBatch(
+    val tracks: List<Track>,
+    val nextToken: String?,
+    val nextVisitorData: String?,
+)
+
 class InnerTubeMusicRepository(context: Context) {
 
     private val appContext = context.applicationContext
@@ -118,7 +138,6 @@ class InnerTubeMusicRepository(context: Context) {
     private val repositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val logger = InnerTubeLogger { event ->
-        // Suppress verbose payload logs; keep only non-sensitive warnings/errors.
         when (event.level) {
             InnerTubeLogLevel.WARN -> Log.w("InnerTubeX/${event.tag}", event.message)
             InnerTubeLogLevel.ERROR -> Log.e("InnerTubeX/${event.tag}", event.message)
@@ -141,6 +160,17 @@ class InnerTubeMusicRepository(context: Context) {
         .cache(Cache(File(appContext.cacheDir, "innertube_http_cache"), 25L * 1024L * 1024L))
         .build()
 
+    private val freshApiOkHttpClient = baseOkHttpClient.newBuilder()
+        .addInterceptor { chain ->
+            val request = chain.request().newBuilder()
+                .cacheControl(CacheControl.FORCE_NETWORK)
+                .header("Cache-Control", "no-cache")
+                .header("Pragma", "no-cache")
+                .build()
+            chain.proceed(request)
+        }
+        .build()
+
     val mediaOkHttpClient: OkHttpClient = baseOkHttpClient.newBuilder()
         .followRedirects(true)
         .followSslRedirects(true)
@@ -148,12 +178,23 @@ class InnerTubeMusicRepository(context: Context) {
 
     private val httpClient = HttpClient(OkHttp) {
         expectSuccess = false
-        engine {
-            preconfigured = apiOkHttpClient
+        engine { preconfigured = apiOkHttpClient }
+        install(ContentNegotiation) { json(json) }
+        install(ContentEncoding) {
+            gzip(0.9f)
+            deflate(0.8f)
         }
-        install(ContentNegotiation) {
-            json(json)
+        install(HttpTimeout) {
+            requestTimeoutMillis = 30_000L
+            connectTimeoutMillis = 15_000L
+            socketTimeoutMillis = 30_000L
         }
+    }
+
+    private val freshHttpClient = HttpClient(OkHttp) {
+        expectSuccess = false
+        engine { preconfigured = freshApiOkHttpClient }
+        install(ContentNegotiation) { json(json) }
         install(ContentEncoding) {
             gzip(0.9f)
             deflate(0.8f)
@@ -166,6 +207,7 @@ class InnerTubeMusicRepository(context: Context) {
     }
 
     val innerTube: InnerTube = InnerTube(httpClient = httpClient)
+    private val freshInnerTube: InnerTube = InnerTube(httpClient = freshHttpClient)
 
     private val tokenProvider = WebViewTokenProvider(
         context = appContext,
@@ -252,10 +294,30 @@ class InnerTubeMusicRepository(context: Context) {
             true,
             session.pageId,
         )
+        freshInnerTube.replaceSession(
+            session.cookie,
+            session.visitorData,
+            session.dataSyncId,
+            session.authUser.ifBlank { "0" },
+            true,
+            session.pageId,
+        )
     }
 
     private fun clearInnerTubeSession() {
         innerTube.replaceSession(null, null, null, "0", false, null)
+        freshInnerTube.replaceSession(null, null, null, "0", false, null)
+    }
+
+    private fun isDynamicMixId(id: String?): Boolean {
+        if (id.isNullOrBlank()) return false
+        val upper = id.trim().uppercase()
+        return upper == "LM" ||
+            upper == "VLLM" ||
+            upper.startsWith("RDAMPL") ||
+            upper.startsWith("RDTMAK") ||
+            upper.startsWith("RDAMVM") ||
+            upper.startsWith("VLM")
     }
 
     fun triggerPrewarmAsync(force: Boolean = false) {
@@ -801,24 +863,34 @@ class InnerTubeMusicRepository(context: Context) {
 
     suspend fun likeTrack(track: Track): Result<Unit> = withContext(Dispatchers.IO) {
         ensureSignedIn() ?: return@withContext Result.failure(IllegalStateException("Sign in to like songs"))
+        val previousSongs = _accountState.value.library.likedSongs
+        _accountState.update { state ->
+            val updated = listOf(track) + state.library.likedSongs.filterNot { it.id == track.id }
+            state.copy(library = state.library.copy(likedSongs = updated))
+        }
         runCatching {
             val response = innerTube.likeVideo(YouTubeClient.WEB_REMIX, track.id)
             ensureSuccess(response, "Could not like song")
+        }.onFailure {
             _accountState.update { state ->
-                val updated = (listOf(track) + state.library.likedSongs.filterNot { it.id == track.id })
-                state.copy(library = state.library.copy(likedSongs = updated))
+                state.copy(library = state.library.copy(likedSongs = previousSongs))
             }
         }
     }
 
     suspend fun unlikeTrack(track: Track): Result<Unit> = withContext(Dispatchers.IO) {
         ensureSignedIn() ?: return@withContext Result.failure(IllegalStateException("Sign in to update likes"))
+        val previousSongs = _accountState.value.library.likedSongs
+        _accountState.update { state ->
+            val updated = state.library.likedSongs.filterNot { it.id == track.id }
+            state.copy(library = state.library.copy(likedSongs = updated))
+        }
         runCatching {
             val response = innerTube.unlikeVideo(YouTubeClient.WEB_REMIX, track.id)
             ensureSuccess(response, "Could not remove like")
+        }.onFailure {
             _accountState.update { state ->
-                val updated = state.library.likedSongs.filterNot { it.id == track.id }
-                state.copy(library = state.library.copy(likedSongs = updated))
+                state.copy(library = state.library.copy(likedSongs = previousSongs))
             }
         }
     }
@@ -1008,17 +1080,32 @@ class InnerTubeMusicRepository(context: Context) {
         }
     }
 
-    suspend fun loadHome(chipParams: String? = null, fallbackQuery: String? = null): Result<HomeFeedData> =
+    suspend fun loadHome(
+        chipParams: String? = null,
+        fallbackQuery: String? = null,
+        forceRefresh: Boolean = false,
+        previousTrackIds: Set<String> = emptySet(),
+    ): Result<HomeFeedData> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val isSignedIn = activeSession?.hasValidAuthCookie == true
-                val page = innerTube.browsePage("FEmusic_home", params = chipParams, setLogin = isSignedIn)
+                val client = if (forceRefresh) freshInnerTube else innerTube
+                if (forceRefresh && (!isSignedIn || activeSession?.visitorData.isNullOrBlank())) {
+                    runCatching { client.fetchFreshVisitorData() }.getOrNull()?.let { freshVisitor ->
+                        if (activeSession != null) {
+                            val updated = activeSession!!.copy(visitorData = freshVisitor)
+                            activeSession = updated
+                            applySessionToInnerTube(updated)
+                        }
+                    }
+                }
+                val page = client.browsePage("FEmusic_home", params = chipParams, setLogin = isSignedIn)
                 var mapped = MusicMapper.mapHomePage(page, preservedChips = cachedHomeChips)
                 if (page.chips.isNotEmpty() && chipParams == null) {
                     cachedHomeChips = mapped.chips
                 }
                 if (!mapped.isLive && !fallbackQuery.isNullOrBlank()) {
-                    val searchRes = innerTube.searchPage(fallbackQuery, SearchFilter.SONGS)
+                    val searchRes = client.searchPage(fallbackQuery, SearchFilter.SONGS)
                     val songs = searchRes.items.mapNotNull { it.toMediaCardItem(defaultBadge = null) }
                     mapped = mapped.copy(
                         banners = MusicMapper.buildHeroBanners(
@@ -1032,12 +1119,13 @@ class InnerTubeMusicRepository(context: Context) {
                         isLive = songs.isNotEmpty(),
                     )
                 } else if (mapped.isLive) {
-                    // Auto-fetch the first 2 algorithmic continuation pages so Quick picks & full YTM shelves show immediately.
+                    // Always fetch first continuation batch immediately (up to 2 pages on refresh).
                     var fetches = 0
-                    while (fetches < 2 && mapped.hasMore) {
+                    val maxAutoFetches = if (forceRefresh) 2 else 2
+                    while (fetches < maxAutoFetches && mapped.hasMore) {
                         val token = mapped.continuationToken ?: break
                         val nextPage = runCatching {
-                            innerTube.moreSections(
+                            client.moreSections(
                                 PageContinuation(token = token, visitorData = mapped.continuationVisitorData),
                                 setLogin = isSignedIn,
                             )
@@ -1049,6 +1137,44 @@ class InnerTubeMusicRepository(context: Context) {
                         }
                         mapped = merged
                         fetches++
+                    }
+                    // If pull-to-refresh returned identical top-level track IDs, rotate/shuffle non-pinned
+                    // shelves or fetch one more continuation page so fresh songs surface immediately.
+                    if (forceRefresh && previousTrackIds.isNotEmpty()) {
+                        val newTrackIds = (mapped.quickPicks + mapped.listenAgain + mapped.extraSections.flatMap { it.items })
+                            .mapNotNull { it.videoId }
+                            .toSet()
+                        if (newTrackIds == previousTrackIds) {
+                            if (mapped.hasMore) {
+                                val token = mapped.continuationToken
+                                if (!token.isNullOrBlank()) {
+                                    val extraCont = runCatching {
+                                        client.moreSections(
+                                            PageContinuation(token = token, visitorData = mapped.continuationVisitorData),
+                                            setLogin = isSignedIn,
+                                        )
+                                    }.getOrNull()
+                                    if (extraCont != null) {
+                                        val merged = MusicMapper.mergeHomeContinuation(mapped, extraCont)
+                                        mapped = if (merged.continuationToken == token) {
+                                            merged.copy(continuationToken = null)
+                                        } else {
+                                            merged
+                                        }
+                                    }
+                                }
+                            }
+                            mapped = mapped.copy(
+                                quickPicks = mapped.quickPicks.shuffled(),
+                                extraSections = mapped.extraSections.shuffled(),
+                                banners = MusicMapper.buildHeroBanners(
+                                    quickPicks = mapped.quickPicks.shuffled(),
+                                    listenAgain = mapped.listenAgain,
+                                    mixedForYou = mapped.mixedForYou.shuffled(),
+                                    extraSections = mapped.extraSections.shuffled(),
+                                ).ifEmpty { mapped.banners },
+                            )
+                        }
                     }
                 }
                 mapped
@@ -1073,7 +1199,8 @@ class InnerTubeMusicRepository(context: Context) {
         withContext(Dispatchers.IO) {
             runCatching {
                 val isSignedIn = activeSession?.hasValidAuthCookie == true
-                val page = innerTube.browsePage(browseId, params = params, setLogin = isSignedIn)
+                val client = if (isDynamicMixId(browseId)) freshInnerTube else innerTube
+                val page = client.browsePage(browseId, params = params, setLogin = isSignedIn)
                 val tracks = collectAllSectionItems(page, setLogin = isSignedIn, maxPages = 10)
                     .filterIsInstance<SongItem>()
                     .distinctBy { it.id }
@@ -1106,6 +1233,7 @@ class InnerTubeMusicRepository(context: Context) {
                 val moods = moodsPage?.sections
                     ?.flatMap { it.items }
                     ?.mapNotNull { it.toMediaCardItem() }
+                    ?.let { MusicMapper.deduplicateMoodTiles(it) }
                     ?.take(18)
                     .orEmpty()
 
@@ -1132,18 +1260,8 @@ class InnerTubeMusicRepository(context: Context) {
     ): Result<List<MediaCardItem>> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val effectiveFilter = if (songVersionsOnly && filter == null) SearchFilter.SONGS else filter
-                val page = innerTube.searchPage(query = query, filter = effectiveFilter)
-                val mapped = page.items.mapNotNull { it.toMediaCardItem() }
-                if (songVersionsOnly && filter != SearchFilter.VIDEOS) {
-                    SongVersionFilter.filterCards(
-                        items = mapped,
-                        songVersionsOnly = true,
-                        keepOriginalIfAllFiltered = false,
-                    )
-                } else {
-                    mapped
-                }
+                val page = innerTube.searchPage(query = query, filter = filter)
+                page.items.mapNotNull { it.toMediaCardItem() }
             }
         }
 
@@ -1165,6 +1283,128 @@ class InnerTubeMusicRepository(context: Context) {
         }.getOrNull()
     }
 
+    /**
+     * Resolves an official `MUSIC_VIDEO_TYPE_ATV` song counterpart without ever skipping videos:
+     * 1. Inspects raw `innerTube.next(WEB_REMIX, videoId)` `singleColumnMusicWatchNextResultsRenderer`
+     *    `playlistPanelVideoWrapperRenderer.counterpart` for an `ATV` counterpart.
+     * 2. Falls back to `resolveSongVersion` search lookup.
+     * Returns `null` if no official song counterpart exists (caller plays original video audio).
+     */
+    suspend fun resolveOfficialSongVersion(track: Track): Track? = withContext(Dispatchers.IO) {
+        if (SongVersionFilter.isStrictSongVersion(track.musicVideoType)) {
+            return@withContext track
+        }
+        val counterpart = runCatching {
+            val response = innerTube.next(YouTubeClient.WEB_REMIX, videoId = track.id)
+            if (!response.status.isSuccess()) return@runCatching null
+            parseAtvCounterpartFromNextJson(response.bodyAsText(), fallbackTrack = track)
+        }.getOrNull()
+        if (counterpart != null && counterpart.id != track.id) {
+            return@withContext counterpart
+        }
+        resolveSongVersion(track)
+    }
+
+    private fun parseAtvCounterpartFromNextJson(rawJson: String, fallbackTrack: Track): Track? {
+        val root = runCatching { json.parseToJsonElement(rawJson).jsonObject }.getOrNull() ?: return null
+        val results = root["contents"]
+            ?.asObjectOrNull()
+            ?.get("singleColumnMusicWatchNextResultsRenderer")
+            ?.asObjectOrNull()
+            ?: return null
+        val items = results["tabbedRenderer"]
+            ?.asObjectOrNull()
+            ?.get("watchNextTabbedResultsRenderer")
+            ?.asObjectOrNull()
+            ?.get("tabs")
+            ?.asArrayOrNull()
+            ?.firstOrNull()
+            ?.asObjectOrNull()
+            ?.get("tabRenderer")
+            ?.asObjectOrNull()
+            ?.get("content")
+            ?.asObjectOrNull()
+            ?.get("musicQueueRenderer")
+            ?.asObjectOrNull()
+            ?.get("content")
+            ?.asObjectOrNull()
+            ?.get("playlistPanelRenderer")
+            ?.asObjectOrNull()
+            ?.get("contents")
+            ?.asArrayOrNull()
+            ?: return null
+
+        for (entry in items) {
+            val wrapper = entry.asObjectOrNull()?.get("playlistPanelVideoWrapperRenderer")?.asObjectOrNull() ?: continue
+            val primaryVideoId = wrapper["primaryRenderer"]
+                ?.asObjectOrNull()
+                ?.get("playlistPanelVideoRenderer")
+                ?.asObjectOrNull()
+                ?.get("videoId")
+                ?.asStringOrNull()
+            if (primaryVideoId != null && primaryVideoId != fallbackTrack.id) continue
+
+            val counterparts = wrapper["counterpart"]?.asArrayOrNull() ?: continue
+            for (cp in counterparts) {
+                val renderer = cp.asObjectOrNull()
+                    ?.get("counterpartRenderer")
+                    ?.asObjectOrNull()
+                    ?.get("playlistPanelVideoRenderer")
+                    ?.asObjectOrNull()
+                    ?: continue
+                val cpVideoId = renderer["videoId"]?.asStringOrNull() ?: continue
+                val mvType = renderer["navigationEndpoint"]
+                    ?.asObjectOrNull()
+                    ?.get("watchEndpoint")
+                    ?.asObjectOrNull()
+                    ?.get("watchEndpointMusicSupportedConfigs")
+                    ?.asObjectOrNull()
+                    ?.get("watchEndpointMusicConfig")
+                    ?.asObjectOrNull()
+                    ?.get("musicVideoType")
+                    ?.asStringOrNull()
+                if (mvType == "MUSIC_VIDEO_TYPE_ATV") {
+                    val title = renderer["title"]?.extractRunsText() ?: fallbackTrack.title
+                    val thumb = renderer["thumbnail"]
+                        ?.asObjectOrNull()
+                        ?.get("thumbnails")
+                        ?.asArrayOrNull()
+                        ?.lastOrNull()
+                        ?.asObjectOrNull()
+                        ?.get("url")
+                        ?.asStringOrNull()
+                        ?.let(MusicMapper::upgradeThumbnail)
+                        ?: fallbackTrack.thumbnailUrl
+                    val artistRuns = renderer["longBylineText"]
+                        ?.asObjectOrNull()
+                        ?.get("runs")
+                        ?.asArrayOrNull()
+                        .orEmpty()
+                    val parsedArtists = artistRuns.mapNotNull { run ->
+                        val runObj = run.asObjectOrNull() ?: return@mapNotNull null
+                        val browseEndpoint = runObj["navigationEndpoint"]?.asObjectOrNull()?.get("browseEndpoint")?.asObjectOrNull()
+                        val browseId = browseEndpoint?.get("browseId")?.asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+                        val text = runObj["text"]?.asStringOrNull()?.trim().orEmpty()
+                        if (browseId != null && browseId.startsWith("UC") && text.isNotEmpty()) {
+                            ArtistUiModel(name = text, browseId = browseId)
+                        } else {
+                            null
+                        }
+                    }.ifEmpty { fallbackTrack.resolvedArtists() }
+                    return fallbackTrack.copy(
+                        id = cpVideoId,
+                        title = title,
+                        thumbnailUrl = thumb,
+                        musicVideoType = "MUSIC_VIDEO_TYPE_ATV",
+                        artists = parsedArtists,
+                        artist = parsedArtists.joinToString(", ") { it.name }.ifBlank { fallbackTrack.artist },
+                    )
+                }
+            }
+        }
+        return null
+    }
+
     suspend fun resolveSongVersion(track: Track): Track? = withContext(Dispatchers.IO) {
         runCatching {
             val cleanTitle = SongVersionFilter.cleanTitleForSongLookup(track.title)
@@ -1176,6 +1416,26 @@ class InnerTubeMusicRepository(context: Context) {
             SongVersionFilter.pickBestSongMatch(track, songs)?.toTrack()
         }.getOrNull()
     }
+
+    /**
+     * Fetches ONLY lightweight `playbackTracking` URLs and metadata duration for local-file
+     * `videostats` sync, discarding `streamingData` without downloading any audio stream bytes.
+     */
+    suspend fun fetchLightweightPlaybackTracking(videoId: String): LightweightPlaybackTracking? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val response = innerTube.player(YouTubeClient.WEB_REMIX, videoId = videoId)
+                if (!response.status.isSuccess()) return@runCatching null
+                val parsed = json.decodeFromString<PlayerResponse>(response.bodyAsText())
+                val tracking = parsed.playbackTracking ?: return@runCatching null
+                val ytDurationMs = parsed.videoDetails?.lengthSeconds?.toLongOrNull()?.times(1000L) ?: 0L
+                LightweightPlaybackTracking(
+                    playbackUrl = tracking.videostatsPlaybackUrl?.baseUrl,
+                    watchtimeUrl = tracking.videostatsWatchtimeUrl?.baseUrl,
+                    ytDurationMs = ytDurationMs,
+                )
+            }.getOrNull()
+        }
 
     suspend fun loadAlbum(browseId: String): Result<DetailPageData> = withContext(Dispatchers.IO) {
         runCatching {
@@ -1207,11 +1467,12 @@ class InnerTubeMusicRepository(context: Context) {
                 continuation = nextPage.continuation
                 pagesFetched++
             }
+            val structuredArtists = with(MusicMapper) { page.album.artists.toArtistUiModels() }
             val tracks = allSongs.map { song ->
                 val base = song.toTrack()
                 if (base.thumbnailUrl.isNullOrBlank()) base.copy(thumbnailUrl = albumThumb) else base
             }
-            val artist = page.album.artists.joinToString(", ") { it.name }.ifBlank { "Album" }
+            val artist = structuredArtists.joinToString(", ") { it.name }.ifBlank { "Album" }
             val countLabel = if (tracks.size == 1) "1 song" else "${tracks.size} songs"
             val sub = buildString {
                 append(artist)
@@ -1226,19 +1487,26 @@ class InnerTubeMusicRepository(context: Context) {
                 thumbnailUrl = albumThumb,
                 tracks = tracks,
                 kind = MediaKind.ALBUM,
+                artists = structuredArtists,
             )
         }
     }
 
-    suspend fun loadPlaylist(playlistId: String): Result<DetailPageData> = withContext(Dispatchers.IO) {
+    /**
+     * Fetches ONLY page 1 of a playlist (including 1,500+ Liked Songs / `VLLM` / `LM`) so playback
+     * and UI render immediately, returning `continuationToken` for lazy background pagination.
+     */
+    suspend fun loadPlaylistFirstPage(playlistId: String): Result<DetailPageData> = withContext(Dispatchers.IO) {
         runCatching {
-            val cleanId = playlistId.removePrefix("VL")
+            val cleanId = PlaylistIdNormalizer.normalizeForBrowse(playlistId, playlistId)
+                ?: playlistId.removePrefix("VL")
             val isSignedIn = activeSession?.hasValidAuthCookie == true
-            val page = innerTube.playlistPage(cleanId, setLogin = isSignedIn)
+            val client = if (isDynamicMixId(cleanId)) freshInnerTube else innerTube
+            val page = client.playlistPage(cleanId, setLogin = isSignedIn)
                 ?: error("Playlist not found")
-            val (allItems, hasMore) = collectAllItems(page.items, setLogin = isSignedIn, maxPages = 40)
-            val tracks = allItems.filterIsInstance<SongItem>().map { it.toTrack() }
-            val countLabel = "${tracks.size}${if (hasMore) "+" else ""} ${if (tracks.size == 1) "song" else "songs"}"
+            val tracks = page.items.items.filterIsInstance<SongItem>().map { it.toTrack() }
+            val cont = page.items.continuation
+            val countLabel = "${tracks.size}${if (cont != null) "+" else ""} ${if (tracks.size == 1) "song" else "songs"}"
             val authorName = page.playlist.author?.name?.takeIf { it.isNotBlank() && cleanId != "LM" }
             val sub = if (authorName != null) "$authorName • $countLabel" else countLabel
             val canEdit = isSignedIn &&
@@ -1254,7 +1522,39 @@ class InnerTubeMusicRepository(context: Context) {
                 tracks = tracks,
                 kind = MediaKind.PLAYLIST,
                 isUserEditablePlaylist = canEdit,
+                continuationToken = cont?.token,
+                continuationVisitorData = cont?.visitorData,
+                isLoadingMore = false,
             )
+        }
+    }
+
+    suspend fun loadPlaylistContinuationPage(
+        token: String,
+        visitorData: String?,
+    ): Result<PlaylistContinuationBatch> = withContext(Dispatchers.IO) {
+        runCatching {
+            val isSignedIn = activeSession?.hasValidAuthCookie == true
+            val nextPage = innerTube.moreItems(
+                PageContinuation(token = token, visitorData = visitorData),
+                setLogin = isSignedIn,
+            )
+            PlaylistContinuationBatch(
+                tracks = nextPage.items.filterIsInstance<SongItem>().map { it.toTrack() },
+                nextToken = nextPage.continuation?.token,
+                nextVisitorData = nextPage.continuation?.visitorData,
+            )
+        }
+    }
+
+    suspend fun loadPlaylist(playlistId: String): Result<DetailPageData> =
+        loadPlaylistFirstPage(playlistId)
+
+    suspend fun loadArtistPage(browseId: String): Result<ArtistPageData> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanId = browseId.trim()
+            val page = innerTube.artistPage(cleanId) ?: error("Artist not found")
+            MusicMapper.mapArtistPage(page, cleanId)
         }
     }
 
@@ -1279,21 +1579,68 @@ class InnerTubeMusicRepository(context: Context) {
         }
     }
 
+    data class WatchQueueBatch(
+        val tracks: List<Track>,
+        val radioPlaylistId: String? = null,
+        val continuation: PageContinuation? = null,
+    )
+
+    suspend fun loadAutoplayQueue(
+        videoId: String,
+        playlistId: String? = null,
+        continuation: PageContinuation? = null,
+        songVersionsOnly: Boolean = false,
+    ): WatchQueueBatch = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanPlaylistId = playlistId?.removePrefix("VL")?.takeIf { it.isNotBlank() }
+            val client = if (isDynamicMixId(cleanPlaylistId)) freshInnerTube else innerTube
+            if (continuation != null) {
+                val page = client.moreQueue(
+                    continuation = continuation,
+                    playlistId = cleanPlaylistId,
+                )
+                return@runCatching WatchQueueBatch(
+                    tracks = page.items.map { it.toTrack() },
+                    radioPlaylistId = cleanPlaylistId,
+                    continuation = page.continuation,
+                )
+            }
+
+            val radioId = cleanPlaylistId ?: "RDAMVM$videoId"
+            var queue = client.watchQueue(videoId = videoId, playlistId = radioId)
+            var rawTracks = queue.items.items.map { it.toTrack() }
+            var effectivePlaylistId: String? = radioId
+            if (rawTracks.none { it.id != videoId }) {
+                queue = client.watchQueue(videoId = videoId)
+                rawTracks = queue.items.items.map { it.toTrack() }
+                effectivePlaylistId = cleanPlaylistId
+            }
+            WatchQueueBatch(
+                tracks = rawTracks,
+                radioPlaylistId = effectivePlaylistId,
+                continuation = queue.items.continuation,
+            )
+        }.getOrDefault(WatchQueueBatch(emptyList()))
+    }
+
+    private fun JsonElement.asObjectOrNull(): JsonObject? = this as? JsonObject
+    private fun JsonElement.asArrayOrNull(): JsonArray? = this as? JsonArray
+    private fun JsonElement.asStringOrNull(): String? = (this as? JsonPrimitive)?.contentOrNull
+    private fun JsonElement.extractRunsText(): String? =
+        asObjectOrNull()?.get("runs")?.asArrayOrNull()
+            ?.mapNotNull { it.asObjectOrNull()?.get("text")?.asStringOrNull() }
+            ?.joinToString("")
+            ?.takeIf { it.isNotBlank() }
+
     suspend fun loadWatchQueue(
         videoId: String,
         playlistId: String? = null,
         songVersionsOnly: Boolean = false,
-    ): List<Track> = withContext(Dispatchers.IO) {
-        runCatching {
-            val queue = innerTube.watchQueue(videoId = videoId, playlistId = playlistId?.removePrefix("VL"))
-            val tracks = queue.items.items.map { it.toTrack() }
-            SongVersionFilter.filterTracks(
-                tracks = tracks,
-                songVersionsOnly = songVersionsOnly,
-                keepOriginalIfAllFiltered = true,
-            )
-        }.getOrDefault(emptyList())
-    }
+    ): List<Track> = loadAutoplayQueue(
+        videoId = videoId,
+        playlistId = playlistId,
+        songVersionsOnly = songVersionsOnly,
+    ).tracks
 
     suspend fun loadLyrics(videoId: String): LyricsState = withContext(Dispatchers.IO) {
         runCatching {
@@ -1622,6 +1969,8 @@ class InnerTubeMusicRepository(context: Context) {
         repositoryScope.cancel()
         runCatching { cipherService.dispose() }
         runCatching { streams.close() }
+        runCatching { freshInnerTube.close() }
+        runCatching { freshHttpClient.close() }
         runCatching { innerTube.close() }
         runCatching { httpClient.close() }
     }

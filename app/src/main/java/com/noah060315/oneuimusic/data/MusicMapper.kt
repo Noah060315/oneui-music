@@ -2,6 +2,8 @@ package com.noah060315.oneuimusic.data
 
 import com.metrolist.innertubex.pages.AlbumItem
 import com.metrolist.innertubex.pages.ArtistItem
+import com.metrolist.innertubex.pages.ArtistPage
+import com.metrolist.innertubex.pages.ArtistRef
 import com.metrolist.innertubex.pages.BrowseLink
 import com.metrolist.innertubex.pages.BrowsePage
 import com.metrolist.innertubex.pages.EpisodeItem
@@ -10,6 +12,8 @@ import com.metrolist.innertubex.pages.PodcastItem
 import com.metrolist.innertubex.pages.Section
 import com.metrolist.innertubex.pages.SongItem
 import com.metrolist.innertubex.pages.YTItem
+import com.noah060315.oneuimusic.data.model.ArtistPageData
+import com.noah060315.oneuimusic.data.model.ArtistUiModel
 import com.noah060315.oneuimusic.data.model.FeedSection
 import com.noah060315.oneuimusic.data.model.HeroBannerSlide
 import com.noah060315.oneuimusic.data.model.HomeFeedData
@@ -20,6 +24,35 @@ import com.noah060315.oneuimusic.data.model.MoodChip
 import com.noah060315.oneuimusic.data.model.Track
 
 /**
+ * Normalizes YouTube Music auto-playlist identifiers (especially Liked Music `VLLM` / `LM`).
+ */
+object PlaylistIdNormalizer {
+    const val LIKED_MUSIC_BROWSE_ID = "VLLM"
+    const val LIKED_MUSIC_PLAYLIST_ID = "LM"
+
+    fun isLikedMusicId(browseId: String?, playlistId: String?, title: String? = null): Boolean {
+        val cleanBrowse = browseId?.trim().orEmpty()
+        val cleanPlaylist = playlistId?.trim().orEmpty()
+        if (cleanBrowse.equals(LIKED_MUSIC_BROWSE_ID, ignoreCase = true)) return true
+        if (cleanPlaylist.equals(LIKED_MUSIC_PLAYLIST_ID, ignoreCase = true)) return true
+        if (cleanBrowse.equals(LIKED_MUSIC_PLAYLIST_ID, ignoreCase = true)) return true
+        val lowerTitle = title?.trim()?.lowercase().orEmpty()
+        return lowerTitle == "liked music" || lowerTitle == "liked songs" || lowerTitle == "your likes"
+    }
+
+    fun normalizeForBrowse(browseId: String?, playlistId: String?, title: String? = null): String? {
+        if (isLikedMusicId(browseId, playlistId, title)) return LIKED_MUSIC_PLAYLIST_ID
+        val cleanPlaylist = playlistId?.trim()?.takeIf { it.isNotEmpty() && !it.equals("FEmusic_liked_videos", ignoreCase = true) }
+        if (cleanPlaylist != null) return cleanPlaylist.removePrefix("VL")
+        val cleanBrowse = browseId?.trim()?.takeIf { it.isNotEmpty() && !it.equals("FEmusic_liked_videos", ignoreCase = true) }
+        return cleanBrowse?.removePrefix("VL")
+    }
+
+    fun normalizeForPlayback(browseId: String?, playlistId: String?, title: String? = null): String? =
+        normalizeForBrowse(browseId, playlistId, title)
+}
+
+/**
  * Pure mapper functions converting `innertubex` parsed pages into UI models.
  */
 object MusicMapper {
@@ -28,7 +61,7 @@ object MusicMapper {
     const val FOR_YOU_CHIP_LABEL = "For you"
 
     private val preferredChipKeywords = listOf(
-        "Energise" to listOf("energize", "energise", "workout", "party"),
+        "Energize" to listOf("energize", "energise", "workout", "party"),
         "Relax" to listOf("relax", "chill"),
         "Sleep" to listOf("sleep"),
     )
@@ -97,9 +130,42 @@ object MusicMapper {
             ?.take(10)
             .orEmpty()
 
+        val mixedIds = mixedItems.map { it.id }.toSet()
+        val usedExtraTitles = buildSet {
+            add("listen again")
+            add("mixed for you")
+            if (quickPicksItems.isNotEmpty()) {
+                add((quickPicksSection?.title?.takeIf { it.isNotBlank() } ?: "Quick picks").trim().lowercase())
+            }
+        }.toMutableSet()
+
         val extraSections = sections
             .filter { it !== quickPicksSection && it !== listenAgainSection && it !== mixedSection }
             .mapNotNull { section -> section.toFeedSection(detectStyle = true) }
+            .mapNotNull { mapped ->
+                val rawTitle = mapped.title.trim().ifBlank { "Recommended" }
+                val lower = rawTitle.lowercase()
+                if (lower in usedExtraTitles) {
+                    if (lower == "mixed for you") {
+                        val overlap = mapped.items.count { it.id in mixedIds }
+                        if (overlap * 2 > mapped.items.size) {
+                            return@mapNotNull null
+                        }
+                        val renamed = when {
+                            "personalized mixes" !in usedExtraTitles -> "Personalized mixes"
+                            "more mixes for you" !in usedExtraTitles -> "More mixes for you"
+                            else -> return@mapNotNull null
+                        }
+                        usedExtraTitles += renamed.lowercase()
+                        mapped.copy(title = renamed)
+                    } else {
+                        null
+                    }
+                } else {
+                    usedExtraTitles += lower
+                    mapped.copy(title = rawTitle)
+                }
+            }
 
         val banners = buildHeroBanners(
             quickPicks = quickPicksItems,
@@ -185,7 +251,7 @@ object MusicMapper {
 
     /**
      * Builds up to 5 distinct featured Home spotlight cards sourced from YouTube Music API
-     * sections (Most Listened, Recommended Playlist, Trending, Featured Album, and Quick Picks).
+     * sections (Most Listened, Recommended, Trending, Featured Album, and Quick Picks).
      */
     fun buildHeroBanners(
         quickPicks: List<MediaCardItem>,
@@ -237,7 +303,7 @@ object MusicMapper {
         if (topPlaylist != null) {
             candidates += SpotlightCandidate(
                 item = topPlaylist,
-                kicker = "RECOMMENDED PLAYLIST",
+                kicker = "RECOMMENDED",
                 footerSubtitle = "Playlist",
                 sectionContext = sectionQueue(topPlaylist, mixedForYou),
             )
@@ -296,13 +362,13 @@ object MusicMapper {
         mixedForYou.drop(1).forEach { item ->
             candidates += SpotlightCandidate(
                 item = item,
-                kicker = "RECOMMENDED PLAYLIST",
+                kicker = "RECOMMENDED",
                 footerSubtitle = "Playlist",
                 sectionContext = sectionQueue(item, mixedForYou),
             )
         }
         extraSections.forEach { section ->
-            val kicker = section.title.trim().uppercase().take(22).ifBlank { "FOR YOU" }
+            val kicker = section.title.trim().uppercase().take(14).ifBlank { "FOR YOU" }
             section.items.forEach { item ->
                 candidates += SpotlightCandidate(
                     item = item,
@@ -334,12 +400,34 @@ object MusicMapper {
         return selected.mapIndexed { idx, entry ->
             val item = entry.item
             val fallbackKindLabel = item.kind.name.lowercase().replaceFirstChar { it.uppercase() }
-            val primarySubtitle = item.subtitle.ifBlank { fallbackKindLabel }
-            val footerTitle = item.subtitle.substringBefore(" •").trim().ifBlank { item.title }
+            val rawSubtitle = item.subtitle.ifBlank { fallbackKindLabel }
+            val segments = rawSubtitle.split(" • ").map { it.trim() }.filter { it.isNotBlank() }
+            val displaySubtitle = segments.firstOrNull() ?: fallbackKindLabel
+            val extraMeta = segments.drop(1).joinToString(" • ")
+
+            val footerTitle = when {
+                extraMeta.isNotBlank() &&
+                    !extraMeta.equals(displaySubtitle, ignoreCase = true) &&
+                    !extraMeta.equals(item.title, ignoreCase = true) -> extraMeta
+                !entry.footerSubtitle.equals(displaySubtitle, ignoreCase = true) &&
+                    !entry.footerSubtitle.equals(item.title, ignoreCase = true) -> entry.footerSubtitle
+                else -> ""
+            }
+            val footerSubtitle = if (
+                entry.footerSubtitle.isBlank() ||
+                entry.footerSubtitle.equals(footerTitle, ignoreCase = true) ||
+                entry.footerSubtitle.equals(displaySubtitle, ignoreCase = true) ||
+                entry.footerSubtitle.equals(item.title, ignoreCase = true)
+            ) {
+                ""
+            } else {
+                entry.footerSubtitle
+            }
+
             HeroBannerSlide(
                 id = "hero_slide_$idx",
                 title = item.title,
-                subtitle = primarySubtitle,
+                subtitle = displaySubtitle,
                 accentColors = heroSlidePalettes[idx % heroSlidePalettes.size],
                 browseId = item.browseId,
                 query = item.fallbackSearchQuery ?: item.title,
@@ -347,14 +435,31 @@ object MusicMapper {
                 tracks = entry.sectionContext,
                 kicker = entry.kicker,
                 footerTitle = footerTitle,
-                footerSubtitle = entry.footerSubtitle,
+                footerSubtitle = footerSubtitle,
                 featuredItem = item,
             )
         }
     }
 
     /**
-     * Guarantees `"For you"` (unfiltered default home feed) is always at index 0.
+     * Deduplicates mood & genre tiles by normalized title while standardizing Energize spelling.
+     */
+    fun deduplicateMoodTiles(items: List<MediaCardItem>): List<MediaCardItem> {
+        val seenTitles = mutableSetOf<String>()
+        return items.mapNotNull { item ->
+            val standardized = if (item.title.trim().equals("Energise", ignoreCase = true)) {
+                item.copy(title = "Energize")
+            } else {
+                item.copy(title = item.title.trim())
+            }
+            val key = standardized.title.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
+            if (key.isEmpty() || !seenTitles.add(key)) null else standardized
+        }
+    }
+
+    /**
+     * Guarantees `"For you"` (unfiltered default home feed) is always at index 0 and
+     * normalizes `"Energise"` -> `"Energize"`.
      */
     fun ensureForYouFirst(chips: List<MoodChip>): List<MoodChip> {
         if (chips.isEmpty()) return emptyList()
@@ -364,15 +469,19 @@ object MusicMapper {
             params = null,
             fallbackQuery = null,
         )
-        val remaining = chips.filterNot {
-            it.id == FOR_YOU_CHIP_ID || it.label.equals(FOR_YOU_CHIP_LABEL, ignoreCase = true)
-        }
+        val remaining = chips
+            .filterNot {
+                it.id == FOR_YOU_CHIP_ID || it.label.equals(FOR_YOU_CHIP_LABEL, ignoreCase = true)
+            }
+            .map { chip ->
+                if (chip.label.equals("Energise", ignoreCase = true)) chip.copy(label = "Energize") else chip
+            }
         return listOf(forYou) + remaining
     }
 
     /**
      * Always surfaces `"For you"` first (default unfiltered Home feed), followed by
-     * `Energise`, `Relax`, `Sleep` mapped to real YouTube Music chip `params` when available,
+     * `Energize`, `Relax`, `Sleep` mapped to real YouTube Music chip `params` when available,
      * and up to 8 additional YTM mood chips.
      */
     fun mapMoodChips(remoteChips: List<BrowseLink>): List<MoodChip> {
@@ -454,26 +563,35 @@ object MusicMapper {
         return result
     }
 
+    fun List<ArtistRef>.toArtistUiModels(): List<ArtistUiModel> =
+        mapNotNull { ref ->
+            val cleanName = ref.name.trim()
+            if (cleanName.isEmpty()) null else ArtistUiModel(name = cleanName, browseId = ref.id?.trim()?.takeIf { it.isNotEmpty() })
+        }
+
     fun SongItem.toTrack(defaultQuality: String = ""): Track {
-        val artistName = artists.joinToString(", ") { it.name }.ifBlank { "YouTube Music" }
+        val structuredArtists = artists.toArtistUiModels()
+        val artistName = structuredArtists.joinToString(", ") { it.name }.ifBlank { "YouTube Music" }
         return Track(
             id = id,
             title = title,
             artist = artistName,
             album = album?.name,
-            albumId = album?.id,
+            albumId = album?.id?.trim()?.takeIf { it.isNotEmpty() },
             thumbnailUrl = upgradeThumbnail(thumbnail),
             durationSeconds = durationSeconds,
             qualityLabel = defaultQuality,
             isDolbyAtmos = false,
             playlistSetVideoId = playlistSetVideoId,
             musicVideoType = musicVideoType,
+            artists = structuredArtists,
         )
     }
 
     fun YTItem.toMediaCardItem(defaultBadge: String? = null): MediaCardItem? = when (this) {
         is SongItem -> {
-            val artist = artists.joinToString(", ") { it.name }.ifBlank { "Selected" }
+            val structuredArtists = artists.toArtistUiModels()
+            val artist = structuredArtists.joinToString(", ") { it.name }.ifBlank { "Selected" }
             MediaCardItem(
                 id = "song_$id",
                 title = title,
@@ -486,10 +604,14 @@ object MusicMapper {
                 playlistId = null,
                 fallbackSearchQuery = "$title $artist",
                 musicVideoType = musicVideoType,
+                artists = structuredArtists,
+                albumId = album?.id?.trim()?.takeIf { it.isNotEmpty() },
+                albumTitle = album?.name?.trim()?.takeIf { it.isNotEmpty() },
             )
         }
         is AlbumItem -> {
-            val artist = artists.joinToString(", ") { it.name }.ifBlank { "Album" }
+            val structuredArtists = artists.toArtistUiModels()
+            val artist = structuredArtists.joinToString(", ") { it.name }.ifBlank { "Album" }
             val sub = if (year != null) "$artist • $year" else artist
             MediaCardItem(
                 id = "album_$id",
@@ -499,40 +621,58 @@ object MusicMapper {
                 thumbnailUrl = upgradeThumbnail(thumbnail),
                 kind = MediaKind.ALBUM,
                 videoId = null,
-                browseId = id,
-                playlistId = playlistId,
+                browseId = id.trim().takeIf { it.isNotEmpty() },
+                playlistId = playlistId?.trim()?.takeIf { it.isNotEmpty() },
                 fallbackSearchQuery = "$title $artist",
+                artists = structuredArtists,
+                albumId = id.trim().takeIf { it.isNotEmpty() },
+                albumTitle = title,
             )
         }
         is PlaylistItem -> {
+            val isLiked = PlaylistIdNormalizer.isLikedMusicId(id, playlistId, title)
+            val resolvedBrowseId = if (isLiked) {
+                PlaylistIdNormalizer.LIKED_MUSIC_BROWSE_ID
+            } else {
+                id.trim().takeIf { it.isNotEmpty() }
+            }
+            val resolvedPlaylistId = if (isLiked) {
+                PlaylistIdNormalizer.LIKED_MUSIC_PLAYLIST_ID
+            } else {
+                playlistId?.trim()?.takeIf { it.isNotEmpty() }
+            }
             val sub = subtitle?.takeIf { it.isNotBlank() }
                 ?: author?.name?.let { "$it • Playlist" }
-                ?: "Daily Mix • 2026"
+                ?: if (isLiked) "Auto playlist" else "Playlist"
             MediaCardItem(
-                id = "playlist_$id",
+                id = if (isLiked) "playlist_VLLM" else "playlist_$id",
                 title = title,
                 subtitle = sub,
                 badge = defaultBadge,
                 thumbnailUrl = upgradeThumbnail(thumbnail),
                 kind = MediaKind.PLAYLIST,
                 videoId = null,
-                browseId = id,
-                playlistId = playlistId,
+                browseId = resolvedBrowseId,
+                playlistId = resolvedPlaylistId,
                 fallbackSearchQuery = title,
             )
         }
-        is ArtistItem -> MediaCardItem(
-            id = "artist_$id",
-            title = title,
-            subtitle = subtitle?.takeIf { it.isNotBlank() } ?: "Artist",
-            badge = null,
-            thumbnailUrl = upgradeThumbnail(thumbnail),
-            kind = MediaKind.ARTIST,
-            videoId = null,
-            browseId = id,
-            playlistId = null,
-            fallbackSearchQuery = title,
-        )
+        is ArtistItem -> {
+            val cleanBrowseId = id.trim().takeIf { it.isNotEmpty() }
+            MediaCardItem(
+                id = "artist_$id",
+                title = title,
+                subtitle = subtitle?.takeIf { it.isNotBlank() } ?: "Artist",
+                badge = null,
+                thumbnailUrl = upgradeThumbnail(thumbnail),
+                kind = MediaKind.ARTIST,
+                videoId = null,
+                browseId = cleanBrowseId,
+                playlistId = null,
+                fallbackSearchQuery = title,
+                artists = listOf(ArtistUiModel(name = title.trim(), browseId = cleanBrowseId)),
+            )
+        }
         is BrowseLink -> {
             val slug = title.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
             val suffix = params?.takeIf { it.isNotBlank() }?.hashCode()?.toUInt()?.toString() ?: slug
@@ -575,6 +715,47 @@ object MusicMapper {
             browseId = id,
             playlistId = null,
             fallbackSearchQuery = title,
+        )
+    }
+
+    fun mapArtistPage(page: ArtistPage, browseId: String): ArtistPageData {
+        val songSection = page.sections.firstOrNull { section ->
+            val t = section.title.orEmpty()
+            (t.contains("song", ignoreCase = true) || t.contains("top", ignoreCase = true) || t.contains("popular", ignoreCase = true)) &&
+                section.items.any { it is SongItem }
+        } ?: page.sections.firstOrNull { section -> section.items.any { it is SongItem } }
+
+        val popularSongs = songSection?.items
+            ?.filterIsInstance<SongItem>()
+            ?.distinctBy { it.id }
+            ?.map { it.toTrack() }
+            .orEmpty()
+
+        val otherSections = page.sections
+            .filter { it !== songSection }
+            .mapNotNull { it.toFeedSection(detectStyle = false) }
+
+        val latestRelease = otherSections
+            .firstOrNull { section ->
+                val t = section.title
+                t.contains("album", ignoreCase = true) || t.contains("single", ignoreCase = true) || t.contains("release", ignoreCase = true)
+            }?.items?.firstOrNull { it.kind == MediaKind.ALBUM }
+            ?: otherSections.flatMap { it.items }.firstOrNull { it.kind == MediaKind.ALBUM }
+
+        return ArtistPageData(
+            browseId = browseId,
+            name = page.artist.title,
+            bannerUrl = upgradeThumbnail(page.artist.thumbnail),
+            subscriberOrListenerText = page.subscriberCountText ?: page.artist.subtitle,
+            description = page.description,
+            isVerified = true,
+            popularSongs = popularSongs,
+            popularMoreBrowseId = songSection?.more?.id?.takeIf { it.isNotBlank() },
+            popularMoreParams = songSection?.more?.params,
+            popularContinuationToken = songSection?.continuation?.token,
+            popularContinuationVisitorData = songSection?.continuation?.visitorData,
+            latestRelease = latestRelease,
+            sections = otherSections,
         )
     }
 

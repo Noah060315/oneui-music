@@ -20,23 +20,14 @@ data class AudioRouteStatus(
     val isSpatialActive: Boolean = false,
     val isDirectMultichannel: Boolean = false,
     val isAtmosCapable: Boolean = false,
-    val decoderSummary: String = "System decoder • Standard path",
+    val decoderSummary: String = "",
 ) {
     val activePathBadge: String
-        get() = when {
-            isAtmosCapable && isGalaxyBuds -> "Dolby Atmos • Galaxy Buds"
-            isSpatialActive && isGalaxyBuds -> "Spatial Audio • Galaxy Buds"
-            isAtmosCapable && isDirectMultichannel -> "Direct Multichannel • Atmos"
-            isAtmosCapable -> "Dolby Atmos"
-            isSpatialActive -> "Spatial Audio • Direct"
-            isDirectMultichannel -> "Direct Multichannel"
-            isGalaxyBuds -> "Galaxy Buds • System"
-            else -> ""
-        }
+        get() = ""
 }
 
 /**
- * Pure classifier turning hardware audio output capabilities into an honest route summary.
+ * Pure classifier turning hardware audio output capabilities into clean route metadata.
  */
 object AudioRouteClassifier {
     private val galaxyBudsKeywords = listOf("buds", "galaxy bud", "sm-r", "sm-l")
@@ -55,43 +46,18 @@ object AudioRouteClassifier {
         isDirectMultichannel: Boolean,
         isAtmosCapable: Boolean,
         isSamsungDevice: Boolean,
-    ): AudioRouteStatus {
-        val pathParts = buildList {
-            add("System decoder")
-            if (isSamsungDevice) add("Samsung audio path")
-            when {
-                isDirectMultichannel && isAtmosCapable -> add("Direct multichannel • Atmos")
-                isDirectMultichannel -> add("Direct multichannel")
-                isSpatialActive -> add("Spatial Audio")
-                isAtmosCapable -> add("Atmos capable")
-                else -> add("Direct float output")
-            }
-        }
-        return AudioRouteStatus(
-            deviceLabel = deviceLabel.ifBlank { "System audio" },
-            isGalaxyBuds = isGalaxyBuds,
-            isBluetooth = isBluetooth,
-            isSpatialActive = isSpatialActive,
-            isDirectMultichannel = isDirectMultichannel,
-            isAtmosCapable = isAtmosCapable,
-            decoderSummary = pathParts.joinToString(" • "),
-        )
-    }
+    ): AudioRouteStatus = AudioRouteStatus(
+        deviceLabel = deviceLabel.ifBlank { "System audio" },
+        isGalaxyBuds = isGalaxyBuds,
+        isBluetooth = isBluetooth,
+        isSpatialActive = isSpatialActive,
+        isDirectMultichannel = isDirectMultichannel,
+        isAtmosCapable = isAtmosCapable,
+        decoderSummary = "",
+    )
 
-    fun combineFormatBadge(baseFormat: String, route: AudioRouteStatus): String {
-        val cleanBase = baseFormat.trim()
-        val routeBadge = route.activePathBadge
-        return when {
-            routeBadge.isEmpty() -> cleanBase.ifBlank { "System Audio" }
-            cleanBase.isEmpty() -> routeBadge
-            cleanBase.contains("Dolby", ignoreCase = true) && route.isGalaxyBuds -> "Dolby Atmos • Galaxy Buds"
-            cleanBase.contains("Dolby", ignoreCase = true) -> cleanBase
-            route.isGalaxyBuds && (route.isAtmosCapable || route.isSpatialActive) -> "$routeBadge • $cleanBase"
-            route.isDirectMultichannel -> "$routeBadge • $cleanBase"
-            route.isSpatialActive -> "Spatial • $cleanBase"
-            else -> cleanBase
-        }
-    }
+    fun combineFormatBadge(baseFormat: String, route: AudioRouteStatus): String =
+        baseFormat.trim()
 }
 
 /**

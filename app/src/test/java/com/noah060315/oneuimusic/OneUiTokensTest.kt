@@ -1,13 +1,13 @@
 package com.noah060315.oneuimusic
 
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.noah060315.oneuimusic.ui.theme.DarkOneUiColors
 import com.noah060315.oneuimusic.ui.theme.LightOneUiColors
 import com.noah060315.oneuimusic.ui.theme.OneUiMotion
 import com.noah060315.oneuimusic.ui.theme.OneUiShapes
 import com.noah060315.oneuimusic.ui.theme.OneUiTypography
+import com.noah060315.oneuimusic.ui.theme.SamsungSansFontFamily
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -39,16 +39,18 @@ class OneUiTokensTest {
         assertEquals(26.dp, OneUiShapes.SectionCardCorner)
         assertEquals(26.dp, OneUiShapes.DialogCorner)
         assertEquals(26.dp, OneUiShapes.MiniPlayerCorner)
+        assertEquals(26.dp, OneUiShapes.BannerCorner)
         assertEquals(34.dp, OneUiShapes.FloatingNavCorner)
         assertEquals(100, OneUiMotion.RecoilPressDurationMs)
         assertEquals(350, OneUiMotion.RecoilReleaseDurationMs)
+        assertEquals(300, OneUiMotion.StandardTransitionDurationMs)
         assertEquals(0.96f, OneUiMotion.RecoilButtonScale, 0.0001f)
         assertEquals(0.98f, OneUiMotion.RecoilCardScale, 0.0001f)
         assertEquals(0.99f, OneUiMotion.RecoilListScale, 0.0001f)
     }
 
     @Test
-    fun typographyUsesSystemDefaultFontFamily() {
+    fun typographyUsesSamsungSansFontFamily() {
         val styles = listOf(
             OneUiTypography.displayLarge,
             OneUiTypography.headlineLarge,
@@ -63,6 +65,6 @@ class OneUiTokensTest {
             OneUiTypography.labelMedium,
             OneUiTypography.labelSmall,
         )
-        assertTrue(styles.all { it.fontFamily == FontFamily.Default })
+        assertTrue(styles.all { it.fontFamily == SamsungSansFontFamily })
     }
 }

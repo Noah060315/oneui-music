@@ -11,15 +11,22 @@ import com.noah060315.oneuimusic.data.LocalLibraryState
 import com.noah060315.oneuimusic.data.LocalMusicRepository
 import com.noah060315.oneuimusic.data.MusicMapper
 import com.noah060315.oneuimusic.data.NetworkMonitor
+import com.noah060315.oneuimusic.data.PlaylistIdNormalizer
 import com.noah060315.oneuimusic.data.UserPreferences
 import com.noah060315.oneuimusic.data.UserPreferencesRepository
+import com.noah060315.oneuimusic.data.local.LocalLibraryIndexer
+import com.noah060315.oneuimusic.data.local.LocalResolverDao
+import com.noah060315.oneuimusic.data.local.LocalTrackEntity
 import com.noah060315.oneuimusic.data.model.AccountOption
 import com.noah060315.oneuimusic.data.model.AccountState
+import com.noah060315.oneuimusic.data.model.ArtistPageData
+import com.noah060315.oneuimusic.data.model.ArtistUiModel
 import com.noah060315.oneuimusic.data.model.DetailPageData
 import com.noah060315.oneuimusic.data.model.DiscoverFeedData
 import com.noah060315.oneuimusic.data.model.HeroBannerSlide
 import com.noah060315.oneuimusic.data.model.HomeFeedData
 import com.noah060315.oneuimusic.data.model.HomeRowOrderMode
+import com.noah060315.oneuimusic.data.model.LocalFormatTier
 import com.noah060315.oneuimusic.data.model.MediaCardItem
 import com.noah060315.oneuimusic.data.model.MediaKind
 import com.noah060315.oneuimusic.data.model.MoodChip
@@ -36,6 +43,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -66,6 +75,37 @@ data class DetailUiState(
     val errorMessage: String? = null,
 )
 
+data class ArtistUiState(
+    val isVisible: Boolean = false,
+    val isLoading: Boolean = false,
+    val data: ArtistPageData? = null,
+    val errorMessage: String? = null,
+)
+
+sealed interface MediaContextTarget {
+    val title: String
+    val subtitle: String
+    val thumbnailUrl: String?
+    val artists: List<ArtistUiModel>
+    val albumId: String?
+
+    data class TrackTarget(val track: Track) : MediaContextTarget {
+        override val title: String get() = track.title
+        override val subtitle: String get() = track.artist
+        override val thumbnailUrl: String? get() = track.thumbnailUrl
+        override val artists: List<ArtistUiModel> get() = track.resolvedArtists()
+        override val albumId: String? get() = track.albumId?.takeIf { it.isNotBlank() }
+    }
+
+    data class CardTarget(val item: MediaCardItem) : MediaContextTarget {
+        override val title: String get() = item.title
+        override val subtitle: String get() = item.subtitle
+        override val thumbnailUrl: String? get() = item.thumbnailUrl
+        override val artists: List<ArtistUiModel> get() = item.resolvedArtists()
+        override val albumId: String? get() = (item.albumId ?: item.browseId.takeIf { item.kind == MediaKind.ALBUM })?.takeIf { it.isNotBlank() }
+    }
+}
+
 class MainViewModel(
     private val repository: InnerTubeMusicRepository,
     private val preferencesRepository: UserPreferencesRepository,
@@ -73,6 +113,8 @@ class MainViewModel(
     private val feedCacheStore: FeedCacheStore,
     private val networkMonitor: NetworkMonitor,
     private val localMusicRepository: LocalMusicRepository,
+    private val localLibraryIndexer: LocalLibraryIndexer? = null,
+    private val localResolverDao: LocalResolverDao? = null,
 ) : ViewModel() {
 
     val playerState: StateFlow<PlayerUiState> = playerController.state
@@ -86,10 +128,21 @@ class MainViewModel(
         initialValue = UserPreferences(),
     )
 
+    val localIndexedTrackCount: StateFlow<Int> = localResolverDao?.observeTrackCount()
+        ?.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+        ?: MutableStateFlow(0).asStateFlow()
+
+    private val _isRescanningLocalIndex = MutableStateFlow(false)
+    val isRescanningLocalIndex: StateFlow<Boolean> = _isRescanningLocalIndex.asStateFlow()
+
     private fun normalizeHomeFeed(raw: HomeFeedData): HomeFeedData {
         val chips = MusicMapper.ensureForYouFirst(raw.chips)
         val hasSpotlightBanners = raw.banners.any { it.featuredItem != null && it.kicker.isNotBlank() }
-        val banners = if (raw.banners.isEmpty() || !hasSpotlightBanners) {
+        val hasStaleBannerMeta = raw.banners.any {
+            it.kicker.length > 14 ||
+                (it.footerTitle.isNotBlank() && it.footerTitle.equals(it.subtitle, ignoreCase = true))
+        }
+        val banners = if (raw.banners.isEmpty() || !hasSpotlightBanners || hasStaleBannerMeta) {
             MusicMapper.buildHeroBanners(
                 quickPicks = raw.quickPicks,
                 listenAgain = raw.listenAgain,
@@ -107,8 +160,20 @@ class MainViewModel(
             ?: chips.firstOrNull()?.id
             ?: MusicMapper.FOR_YOU_CHIP_ID
 
+    private fun matchPreservedChipId(previousChip: MoodChip?, nextChips: List<MoodChip>): String {
+        if (previousChip == null) return defaultChipId(nextChips)
+        if (!previousChip.params.isNullOrBlank()) {
+            nextChips.firstOrNull { it.params == previousChip.params }?.let { return it.id }
+        }
+        nextChips.firstOrNull { it.label.equals(previousChip.label, ignoreCase = true) }?.let { return it.id }
+        nextChips.firstOrNull { it.id == previousChip.id }?.let { return it.id }
+        return defaultChipId(nextChips)
+    }
+
     private val initialHomeCache: HomeFeedData = normalizeHomeFeed(feedCacheStore.loadHome() ?: HomeFeedData.empty())
-    private val initialDiscoverCache: DiscoverFeedData = feedCacheStore.loadDiscover() ?: DiscoverFeedData.empty()
+    private val initialDiscoverCache: DiscoverFeedData = (feedCacheStore.loadDiscover() ?: DiscoverFeedData.empty()).let { cached ->
+        cached.copy(moodsAndGenres = MusicMapper.deduplicateMoodTiles(cached.moodsAndGenres))
+    }
 
     private val _selectedTab = MutableStateFlow(MainTab.HOME)
     val selectedTab: StateFlow<MainTab> = _selectedTab.asStateFlow()
@@ -145,6 +210,18 @@ class MainViewModel(
     private val _detailState = MutableStateFlow(DetailUiState())
     val detailState: StateFlow<DetailUiState> = _detailState.asStateFlow()
 
+    private val _artistState = MutableStateFlow(ArtistUiState())
+    val artistState: StateFlow<ArtistUiState> = _artistState.asStateFlow()
+
+    private val _contextMenuTarget = MutableStateFlow<MediaContextTarget?>(null)
+    val contextMenuTarget: StateFlow<MediaContextTarget?> = _contextMenuTarget.asStateFlow()
+
+    private val _artistPickerArtists = MutableStateFlow<List<ArtistUiModel>?>(null)
+    val artistPickerArtists: StateFlow<List<ArtistUiModel>?> = _artistPickerArtists.asStateFlow()
+
+    private val _playlistPickerTrack = MutableStateFlow<Track?>(null)
+    val playlistPickerTrack: StateFlow<Track?> = _playlistPickerTrack.asStateFlow()
+
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
@@ -157,12 +234,23 @@ class MainViewModel(
     private val _isSettingsOpen = MutableStateFlow(false)
     val isSettingsOpen: StateFlow<Boolean> = _isSettingsOpen.asStateFlow()
 
+    private var pendingOpenNowPlaying = false
     private var searchJob: Job? = null
     private var statusJob: Job? = null
     private var loadMoreHomeJob: Job? = null
+    private var loadMoreDetailJob: Job? = null
     private var discoverLoaded = false
 
     init {
+        playerController.onNotice = { msg -> showStatus(msg) }
+        viewModelScope.launch {
+            playerState.map { it.currentTrack != null }.distinctUntilChanged().collect { hasTrack ->
+                if (hasTrack && pendingOpenNowPlaying) {
+                    pendingOpenNowPlaying = false
+                    _isNowPlayingOpen.value = true
+                }
+            }
+        }
         viewModelScope.launch {
             preferencesRepository.preferences.collect { prefs ->
                 _dislikedIds.value = prefs.dislikedTrackIds
@@ -171,14 +259,10 @@ class MainViewModel(
         if (networkMonitor.isOnline.value) {
             refreshHome()
             if (repository.accountState.value.isSignedIn) {
-                viewModelScope.launch {
-                    repository.refreshAccountIfSignedIn()
-                }
+                viewModelScope.launch { repository.refreshAccountIfSignedIn() }
             }
         }
-        viewModelScope.launch {
-            localMusicRepository.refresh()
-        }
+        viewModelScope.launch { localMusicRepository.refresh() }
         viewModelScope.launch {
             var wasOnline = networkMonitor.isOnline.value
             networkMonitor.isOnline.collect { online ->
@@ -209,12 +293,21 @@ class MainViewModel(
         _statusMessage.value = null
     }
 
+    fun requestOpenNowPlayingOnLaunch() {
+        if (playerState.value.currentTrack != null) {
+            _isNowPlayingOpen.value = true
+        } else {
+            pendingOpenNowPlaying = true
+        }
+    }
+
     fun selectTab(tab: MainTab) {
         _selectedTab.value = tab
         _isSearchOpen.value = false
         _isLoginOpen.value = false
         _isSettingsOpen.value = false
         _detailState.update { it.copy(isVisible = false) }
+        _artistState.update { it.copy(isVisible = false) }
         if (tab == MainTab.DISCOVER && !discoverLoaded) {
             loadDiscover()
         }
@@ -225,6 +318,7 @@ class MainViewModel(
         _isSearchOpen.value = false
         _isSettingsOpen.value = false
         _detailState.update { it.copy(isVisible = false) }
+        _artistState.update { it.copy(isVisible = false) }
         _isLoginOpen.value = true
     }
 
@@ -243,7 +337,7 @@ class MainViewModel(
             result.onSuccess { profile ->
                 _isLoginOpen.value = false
                 showStatus("Signed in as ${profile.name}")
-                refreshHome()
+                refreshHome(forceRefresh = true)
                 repository.loadAccountLibrary()
             }.onFailure { err ->
                 showStatus(err.message ?: "Sign-in failed")
@@ -256,7 +350,7 @@ class MainViewModel(
             repository.switchAccount(option)
                 .onSuccess { profile ->
                     showStatus("Switched to ${profile.name}")
-                    refreshHome()
+                    refreshHome(forceRefresh = true)
                     repository.loadAccountLibrary()
                 }
                 .onFailure { err ->
@@ -269,7 +363,7 @@ class MainViewModel(
         viewModelScope.launch {
             repository.signOut()
             showStatus("Signed out of YouTube Music")
-            refreshHome()
+            refreshHome(forceRefresh = true)
         }
     }
 
@@ -277,16 +371,14 @@ class MainViewModel(
         if (!accountState.value.isSignedIn) return
         viewModelScope.launch {
             repository.loadAccountLibrary()
-                .onFailure { err ->
-                    showStatus(err.message ?: "Could not refresh library")
-                }
+                .onFailure { err -> showStatus(err.message ?: "Could not refresh library") }
         }
     }
 
     fun openLikedSongsDetail() {
         val liked = accountState.value.library.likedSongs
         if (accountState.value.isSignedIn) {
-            openDetail { repository.loadPlaylist("LM") }
+            openDetail { repository.loadPlaylistFirstPage(PlaylistIdNormalizer.LIKED_MUSIC_PLAYLIST_ID) }
         } else {
             val local = preferences.value.likedTracks
             _detailState.value = DetailUiState(
@@ -331,6 +423,7 @@ class MainViewModel(
         viewModelScope.launch {
             localMusicRepository.refresh()
             if (granted) {
+                rescanLocalIndex()
                 if (openLibraryAfter) {
                     showOfflineLibraryDetail()
                 }
@@ -343,7 +436,31 @@ class MainViewModel(
     fun refreshLocalLibrary() {
         viewModelScope.launch {
             localMusicRepository.refresh()
+            rescanLocalIndex()
         }
+    }
+
+    fun rescanLocalIndex() {
+        val indexer = localLibraryIndexer ?: return
+        if (_isRescanningLocalIndex.value) return
+        viewModelScope.launch {
+            _isRescanningLocalIndex.value = true
+            runCatching {
+                val stats = indexer.syncIncremental().getOrThrow()
+                if (localMusicRepository.state.value.hasPermission) {
+                    showStatus("Local index ready ($stats tracks)")
+                } else {
+                    showStatus("Grant audio permission to index local files")
+                }
+            }.onFailure {
+                showStatus("Local scan failed")
+            }
+            _isRescanningLocalIndex.value = false
+        }
+    }
+
+    suspend fun loadIndexedLocalTracks(): List<LocalTrackEntity> {
+        return localResolverDao?.getAllTracks().orEmpty()
     }
 
     fun openOfflineLibrary() {
@@ -364,6 +481,7 @@ class MainViewModel(
         }
         _isSearchOpen.value = false
         _isLoginOpen.value = false
+        _artistState.update { it.copy(isVisible = false) }
         _detailState.value = DetailUiState(
             isVisible = true,
             isLoading = localState.isLoading,
@@ -371,13 +489,156 @@ class MainViewModel(
                 id = "offline_local",
                 title = "On this device",
                 subtitle = subtitle,
-                description = "Plays offline using system decoders",
+                description = "Plays offline from device storage",
                 thumbnailUrl = tracks.firstOrNull()?.thumbnailUrl,
                 tracks = tracks,
                 kind = MediaKind.PLAYLIST,
             ),
             errorMessage = localState.errorMessage,
         )
+    }
+
+    // --- Artist Page & Universal Context Menu Actions ---
+
+    fun openArtist(artist: ArtistUiModel) {
+        _artistPickerArtists.value = null
+        _isNowPlayingOpen.value = false
+        val cleanId = artist.normalizedBrowseId
+        if (cleanId != null) {
+            openArtistById(cleanId)
+        } else {
+            openSearch(initialQuery = artist.name)
+        }
+    }
+
+    fun openArtistById(browseId: String) {
+        val cleanId = browseId.trim()
+        if (cleanId.isEmpty()) return
+        _isNowPlayingOpen.value = false
+        _isSearchOpen.value = false
+        _isLoginOpen.value = false
+        _isSettingsOpen.value = false
+        _artistState.value = ArtistUiState(isVisible = true, isLoading = true)
+        viewModelScope.launch {
+            repository.loadArtistPage(cleanId)
+                .onSuccess { page ->
+                    _artistState.value = ArtistUiState(isVisible = true, isLoading = false, data = page)
+                }
+                .onFailure { err ->
+                    _artistState.value = ArtistUiState(
+                        isVisible = true,
+                        isLoading = false,
+                        errorMessage = err.message ?: "Unable to load artist page",
+                    )
+                }
+        }
+    }
+
+    fun closeArtist() {
+        _artistState.update { it.copy(isVisible = false) }
+    }
+
+    fun openArtistOrPicker(artists: List<ArtistUiModel>) {
+        val clean = artists.filter { it.name.isNotBlank() }
+        when {
+            clean.isEmpty() -> Unit
+            clean.size == 1 -> openArtist(clean.first())
+            else -> _artistPickerArtists.value = clean
+        }
+    }
+
+    fun dismissArtistPicker() {
+        _artistPickerArtists.value = null
+    }
+
+    fun openTrackContextMenu(track: Track) {
+        _contextMenuTarget.value = MediaContextTarget.TrackTarget(track)
+    }
+
+    fun openCardContextMenu(item: MediaCardItem) {
+        _contextMenuTarget.value = MediaContextTarget.CardTarget(item)
+    }
+
+    fun closeContextMenu() {
+        _contextMenuTarget.value = null
+    }
+
+    fun openPlaylistPicker(track: Track) {
+        _playlistPickerTrack.value = track
+    }
+
+    fun dismissPlaylistPicker() {
+        _playlistPickerTrack.value = null
+    }
+
+    fun goToAlbum(albumId: String) {
+        if (albumId.isBlank()) return
+        _isNowPlayingOpen.value = false
+        _artistState.update { it.copy(isVisible = false) }
+        openDetail { repository.loadAlbum(albumId) }
+    }
+
+    fun playNext(track: Track) = playerController.playNext(track)
+    fun addToQueue(track: Track) = playerController.addToQueue(track)
+
+    fun toggleLikeTrack(track: Track) {
+        val account = accountState.value
+        viewModelScope.launch {
+            if (account.isSignedIn) {
+                val isLiked = track.id in account.library.likedSongIds
+                val res = if (isLiked) repository.unlikeTrack(track) else repository.likeTrack(track)
+                res.onSuccess {
+                    val nowLiked = !isLiked
+                    if (nowLiked) {
+                        preferencesRepository.setTrackDisliked(track.id, false)
+                        _dislikedIds.update { it - track.id }
+                    }
+                    showStatus(if (nowLiked) "Saved to Liked songs" else "Removed from Liked songs")
+                }.onFailure { err ->
+                    showStatus(err.message ?: "Could not update like")
+                }
+            } else {
+                val alreadyLiked = preferences.value.likedTracks.any { it.id == track.id }
+                preferencesRepository.toggleLiked(track)
+                showStatus(if (alreadyLiked) "Removed from Liked songs" else "Saved to Liked songs")
+            }
+        }
+    }
+
+    fun dislikeTrack(track: Track) {
+        if (!accountState.value.isSignedIn) {
+            openLogin()
+            return
+        }
+        viewModelScope.launch {
+            val isDisliked = track.id in _dislikedIds.value
+            val res = if (isDisliked) repository.unlikeTrack(track) else repository.dislikeTrack(track)
+            res.onSuccess {
+                val nowDisliked = !isDisliked
+                preferencesRepository.setTrackDisliked(track.id, nowDisliked)
+                _dislikedIds.update { ids -> if (nowDisliked) ids + track.id else ids - track.id }
+                showStatus(if (nowDisliked) "Noted — tuning your recommendations" else "Removed dislike")
+            }.onFailure { err ->
+                showStatus(err.message ?: "Could not send feedback")
+            }
+        }
+    }
+
+    fun toggleSavePlaylistCard(item: MediaCardItem) {
+        if (!accountState.value.isSignedIn) {
+            openLogin()
+            return
+        }
+        val cleanId = PlaylistIdNormalizer.normalizeForBrowse(item.browseId, item.playlistId, item.title) ?: return
+        val isSaved = cleanId in accountState.value.library.savedPlaylistIds
+        viewModelScope.launch {
+            val res = if (isSaved) repository.unlikePlaylist(cleanId) else repository.likePlaylist(cleanId)
+            res.onSuccess {
+                showStatus(if (isSaved) "Removed from library" else "Saved to library")
+            }.onFailure { err ->
+                showStatus(err.message ?: "Could not update library")
+            }
+        }
     }
 
     fun createPlaylist(title: String, addTrackId: String? = null) {
@@ -409,9 +670,7 @@ class MainViewModel(
                     }
                     showStatus("Playlist renamed")
                 }
-                .onFailure { err ->
-                    showStatus(err.message ?: "Could not rename playlist")
-                }
+                .onFailure { err -> showStatus(err.message ?: "Could not rename playlist") }
         }
     }
 
@@ -424,9 +683,7 @@ class MainViewModel(
                     closeDetail()
                     showStatus("Playlist deleted")
                 }
-                .onFailure { err ->
-                    showStatus(err.message ?: "Could not delete playlist")
-                }
+                .onFailure { err -> showStatus(err.message ?: "Could not delete playlist") }
         }
     }
 
@@ -437,9 +694,7 @@ class MainViewModel(
                     showStatus("Added to playlist")
                     repository.loadAccountLibrary()
                 }
-                .onFailure { err ->
-                    showStatus(err.message ?: "Could not add song to playlist")
-                }
+                .onFailure { err -> showStatus(err.message ?: "Could not add song to playlist") }
         }
     }
 
@@ -457,9 +712,7 @@ class MainViewModel(
                     }
                     showStatus("Removed from playlist")
                 }
-                .onFailure { err ->
-                    showStatus(err.message ?: "Could not remove song")
-                }
+                .onFailure { err -> showStatus(err.message ?: "Could not remove song") }
         }
     }
 
@@ -473,39 +726,35 @@ class MainViewModel(
         val cleanId = detail.id.removePrefix("VL")
         val isSaved = cleanId in accountState.value.library.savedPlaylistIds
         viewModelScope.launch {
-            val res = if (isSaved) {
-                repository.unlikePlaylist(cleanId)
-            } else {
-                repository.likePlaylist(cleanId)
-            }
+            val res = if (isSaved) repository.unlikePlaylist(cleanId) else repository.likePlaylist(cleanId)
             res.onSuccess {
                 showStatus(if (isSaved) "Removed from library" else "Saved playlist to library")
-            }.onFailure { err ->
-                showStatus(err.message ?: "Could not update playlist")
+            }.onFailure { err -> showStatus(err.message ?: "Could not update playlist") }
+        }
+    }
+
+    fun toggleSubscribeArtist(browseId: String, artistName: String) {
+        if (!accountState.value.isSignedIn) {
+            openLogin()
+            return
+        }
+        val isSubscribed = browseId in accountState.value.library.subscribedArtistIds
+        viewModelScope.launch {
+            val res = if (isSubscribed) {
+                repository.unsubscribeArtist(browseId)
+            } else {
+                repository.subscribeArtist(browseId)
             }
+            res.onSuccess {
+                showStatus(if (isSubscribed) "Unsubscribed" else "Subscribed to $artistName")
+            }.onFailure { err -> showStatus(err.message ?: "Could not update subscription") }
         }
     }
 
     fun toggleSubscribeDetailArtist() {
         val detail = _detailState.value.data ?: return
         if (detail.kind != MediaKind.ARTIST) return
-        if (!accountState.value.isSignedIn) {
-            openLogin()
-            return
-        }
-        val isSubscribed = detail.id in accountState.value.library.subscribedArtistIds
-        viewModelScope.launch {
-            val res = if (isSubscribed) {
-                repository.unsubscribeArtist(detail.id)
-            } else {
-                repository.subscribeArtist(detail.id)
-            }
-            res.onSuccess {
-                showStatus(if (isSubscribed) "Unsubscribed" else "Subscribed to ${detail.title}")
-            }.onFailure { err ->
-                showStatus(err.message ?: "Could not update subscription")
-            }
-        }
+        toggleSubscribeArtist(detail.id, detail.title)
     }
 
     fun openSearch(initialQuery: String? = null) {
@@ -513,6 +762,7 @@ class MainViewModel(
         _isLoginOpen.value = false
         _isSettingsOpen.value = false
         _detailState.update { it.copy(isVisible = false) }
+        _artistState.update { it.copy(isVisible = false) }
         if (!initialQuery.isNullOrBlank()) {
             _searchState.update { it.copy(query = initialQuery) }
             executeSearch(initialQuery, _searchState.value.selectedFilter)
@@ -534,10 +784,11 @@ class MainViewModel(
     }
 
     fun closeDetail() {
+        loadMoreDetailJob?.cancel()
         _detailState.update { it.copy(isVisible = false) }
     }
 
-    fun refreshHome(chip: MoodChip? = null) {
+    fun refreshHome(chip: MoodChip? = null, forceRefresh: Boolean = false) {
         loadMoreHomeJob?.cancel()
         if (!networkMonitor.refreshNow()) {
             _homeState.update { it.copy(isRefreshing = false) }
@@ -546,27 +797,42 @@ class MainViewModel(
             }
             return
         }
+        val currentHome = _homeState.value
+        val activeChip = chip ?: currentHome.feed.chips.firstOrNull { it.id == currentHome.selectedChipId }
+        val targetChipParams = activeChip?.params
+        val targetFallbackQuery = activeChip?.fallbackQuery
+        val prevTrackIds = if (forceRefresh) {
+            (currentHome.feed.quickPicks + currentHome.feed.listenAgain + currentHome.feed.extraSections.flatMap { it.items })
+                .mapNotNull { it.videoId }
+                .toSet()
+        } else {
+            emptySet()
+        }
+
         viewModelScope.launch {
             _homeState.update { state ->
                 state.copy(
                     isRefreshing = true,
-                    selectedChipId = chip?.id ?: state.selectedChipId,
+                    selectedChipId = activeChip?.id ?: state.selectedChipId,
                 )
             }
             val result = repository.loadHome(
-                chipParams = chip?.params,
-                fallbackQuery = chip?.fallbackQuery,
+                chipParams = targetChipParams,
+                fallbackQuery = targetFallbackQuery,
+                forceRefresh = forceRefresh,
+                previousTrackIds = prevTrackIds,
             )
             result.onSuccess { feed ->
-                if (feed.hasContent) {
+                if (feed.hasContent && targetChipParams == null) {
                     feedCacheStore.saveHome(feed)
                 }
                 _homeState.update { state ->
                     val nextFeed = if (feed.hasContent) feed else state.feed
+                    val preservedChipId = matchPreservedChipId(activeChip, nextFeed.chips)
                     state.copy(
                         feed = nextFeed,
                         isRefreshing = false,
-                        selectedChipId = chip?.id ?: defaultChipId(nextFeed.chips),
+                        selectedChipId = preservedChipId,
                     )
                 }
             }.onFailure {
@@ -596,6 +862,48 @@ class MainViewModel(
                 .onFailure {
                     _homeState.update { state ->
                         state.copy(feed = state.feed.copy(isLoadingMore = false, continuationToken = null))
+                    }
+                }
+        }
+    }
+
+    fun loadMoreDetailTracks() {
+        val detail = _detailState.value.data ?: return
+        val token = detail.continuationToken ?: return
+        if (detail.isLoadingMore || detail.kind != MediaKind.PLAYLIST) return
+        if (loadMoreDetailJob?.isActive == true) return
+        loadMoreDetailJob = viewModelScope.launch {
+            _detailState.update { state ->
+                state.copy(data = state.data?.copy(isLoadingMore = true))
+            }
+            repository.loadPlaylistContinuationPage(token, detail.continuationVisitorData)
+                .onSuccess { batch ->
+                    _detailState.update { state ->
+                        val current = state.data ?: return@update state
+                        if (current.id != detail.id) return@update state
+                        val existingIds = current.tracks.mapTo(mutableSetOf()) { it.id }
+                        val uniqueNew = batch.tracks.filter { it.id !in existingIds }
+                        val combined = current.tracks + uniqueNew
+                        val countLabel = "${combined.size}${if (!batch.nextToken.isNullOrBlank()) "+" else ""} ${if (combined.size == 1) "song" else "songs"}"
+                        val updatedSub = if (current.subtitle.contains(" • ")) {
+                            "${current.subtitle.substringBeforeLast(" • ")} • $countLabel"
+                        } else {
+                            countLabel
+                        }
+                        state.copy(
+                            data = current.copy(
+                                tracks = combined,
+                                subtitle = updatedSub,
+                                continuationToken = batch.nextToken.takeIf { uniqueNew.isNotEmpty() },
+                                continuationVisitorData = batch.nextVisitorData,
+                                isLoadingMore = false,
+                            ),
+                        )
+                    }
+                }
+                .onFailure {
+                    _detailState.update { state ->
+                        state.copy(data = state.data?.copy(isLoadingMore = false, continuationToken = null))
                     }
                 }
         }
@@ -633,16 +941,9 @@ class MainViewModel(
             featured != null && featured.kind == MediaKind.SONG -> {
                 playCard(featured, banner.tracks.ifEmpty { listOf(featured) })
             }
-            featured != null -> {
-                onCardClick(featured)
-            }
-            banner.tracks.isNotEmpty() -> {
-                playCard(banner.tracks.first(), banner.tracks)
-            }
-            else -> {
-                val q = banner.query ?: banner.title
-                openSearch(initialQuery = q)
-            }
+            featured != null -> onCardClick(featured)
+            banner.tracks.isNotEmpty() -> playCard(banner.tracks.first(), banner.tracks)
+            else -> openSearch(initialQuery = banner.query ?: banner.title)
         }
     }
 
@@ -657,17 +958,20 @@ class MainViewModel(
                 }
             }
             MediaKind.PLAYLIST -> {
-                if (!item.playlistId.isNullOrBlank()) {
-                    openDetail { repository.loadPlaylist(item.playlistId) }
-                } else if (!item.browseId.isNullOrBlank() && item.browseId.startsWith("VL")) {
-                    openDetail { repository.loadPlaylist(item.browseId) }
+                val normalizedId = PlaylistIdNormalizer.normalizeForBrowse(item.browseId, item.playlistId, item.title)
+                if (!normalizedId.isNullOrBlank() &&
+                    (PlaylistIdNormalizer.isLikedMusicId(item.browseId, item.playlistId, item.title) ||
+                        !item.playlistId.isNullOrBlank() ||
+                        item.browseId?.startsWith("VL") == true)
+                ) {
+                    openDetail { repository.loadPlaylistFirstPage(normalizedId) }
                 } else {
                     openSearch(initialQuery = item.fallbackSearchQuery ?: item.title)
                 }
             }
             MediaKind.ARTIST -> {
                 if (!item.browseId.isNullOrBlank()) {
-                    openDetail { repository.loadArtist(item.browseId) }
+                    openArtistById(item.browseId)
                 } else {
                     openSearch(initialQuery = item.title)
                 }
@@ -692,6 +996,9 @@ class MainViewModel(
                     title = item.title,
                     artist = item.subtitle.substringBefore(" •").ifBlank { "YouTube Music" },
                     thumbnailUrl = item.thumbnailUrl,
+                    artists = item.resolvedArtists(),
+                    albumId = item.albumId,
+                    album = item.albumTitle,
                 )
             }
         }
@@ -714,6 +1021,7 @@ class MainViewModel(
     }
 
     private fun openDetail(loader: suspend () -> Result<DetailPageData>) {
+        loadMoreDetailJob?.cancel()
         viewModelScope.launch {
             _isSearchOpen.value = false
             _detailState.value = DetailUiState(isVisible = true, isLoading = true)
@@ -785,6 +1093,10 @@ class MainViewModel(
         playerController.playMediaCard(item, fallbackQueue)
     }
 
+    fun playPlaylistImmediate(playlistId: String, shuffle: Boolean = false) {
+        playerController.playPlaylistImmediate(playlistId, shuffle = shuffle)
+    }
+
     fun playTrack(track: Track, queue: List<Track> = emptyList(), playlistId: String? = null) {
         playerController.playTrack(track, queue, playlistId = playlistId)
     }
@@ -799,9 +1111,16 @@ class MainViewModel(
     fun skipNext() = playerController.skipNext()
     fun skipPrevious() = playerController.skipPrevious()
     fun seekTo(positionMs: Long) = playerController.seekTo(positionMs)
+    fun playQueueIndex(index: Int) = playerController.playQueueIndex(index)
     fun toggleShuffle() = playerController.toggleShuffle()
     fun cycleRepeatMode() = playerController.cycleRepeatMode()
     fun dismissError() = playerController.dismissError()
+
+    fun playStreamOnceForCurrent() = playerController.playStreamOnceForCurrent()
+    fun alwaysStreamCurrentTrack() = playerController.alwaysStreamCurrentTrack()
+    fun pinLocalTrackForCurrent(localTrack: LocalTrackEntity) = playerController.pinLocalTrackForCurrent(localTrack)
+    fun clearLocalOverrideForCurrent() = playerController.clearLocalOverrideForCurrent()
+    suspend fun getAvailableLocalTracks(): List<LocalTrackEntity> = playerController.getAvailableLocalTracks()
 
     fun toggleLikeCurrent() {
         playerController.toggleLikeCurrentTrack { likedNow, error ->
@@ -814,34 +1133,12 @@ class MainViewModel(
     }
 
     fun dislikeCurrentTrack() {
-        val current = playerState.value
-        val track = current.currentTrack ?: return
-        if (!accountState.value.isSignedIn) {
-            openLogin()
-            return
-        }
-        viewModelScope.launch {
-            val isDisliked = track.id in _dislikedIds.value
-            val res = if (isDisliked) {
-                repository.unlikeTrack(track)
-            } else {
-                repository.dislikeTrack(track)
-            }
-            res.onSuccess {
-                val nowDisliked = !isDisliked
-                preferencesRepository.setTrackDisliked(track.id, nowDisliked)
-                _dislikedIds.update { ids -> if (nowDisliked) ids + track.id else ids - track.id }
-                showStatus(if (nowDisliked) "Noted — tuning your recommendations" else "Removed dislike")
-            }.onFailure { err ->
-                showStatus(err.message ?: "Could not send feedback")
-            }
-        }
+        val track = playerState.value.currentTrack ?: return
+        dislikeTrack(track)
     }
 
     fun setThemeMode(mode: ThemeMode) {
-        viewModelScope.launch {
-            preferencesRepository.setThemeMode(mode)
-        }
+        viewModelScope.launch { preferencesRepository.setThemeMode(mode) }
     }
 
     fun setAudioQuality(quality: PreferredAudioQuality) {
@@ -861,11 +1158,33 @@ class MainViewModel(
         viewModelScope.launch {
             preferencesRepository.setSongVersionsOnly(enabled)
             showStatus(
-                if (enabled) "Song versions only enabled" else "Song versions only disabled",
+                if (enabled) "Prefer official song versions enabled" else "Prefer official song versions disabled",
             )
-            if (_isSearchOpen.value && _searchState.value.query.isNotBlank()) {
-                executeSearch(_searchState.value.query, _searchState.value.selectedFilter)
-            }
+        }
+    }
+
+    fun setEnableLocalResolver(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setEnableLocalResolver(enabled)
+            showStatus(if (enabled) "Local-first playback enabled" else "Local-first playback disabled")
+        }
+    }
+
+    fun setPreferredFormatTier(tier: LocalFormatTier) {
+        viewModelScope.launch {
+            preferencesRepository.setPreferredFormatTier(tier)
+        }
+    }
+
+    fun setFallbackFormatTier(tier: LocalFormatTier) {
+        viewModelScope.launch {
+            preferencesRepository.setFallbackFormatTier(tier)
+        }
+    }
+
+    fun setSyncLocalPlaysToYouTube(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setSyncLocalPlaysToYouTube(enabled)
         }
     }
 
@@ -921,6 +1240,7 @@ class MainViewModel(
         _isSearchOpen.value = false
         _isLoginOpen.value = false
         _detailState.update { it.copy(isVisible = false) }
+        _artistState.update { it.copy(isVisible = false) }
         _isSettingsOpen.value = true
     }
 
@@ -929,9 +1249,7 @@ class MainViewModel(
     }
 
     fun setBlurConfig(config: SamsungBlurConfig) {
-        viewModelScope.launch {
-            preferencesRepository.setBlurConfig(config)
-        }
+        viewModelScope.launch { preferencesRepository.setBlurConfig(config) }
     }
 
     fun resetBlurConfig() {
@@ -941,10 +1259,26 @@ class MainViewModel(
         }
     }
 
-    fun prewarmEngine() {
+    fun setAutoplayEnabled(enabled: Boolean) {
         viewModelScope.launch {
-            repository.prewarm()
+            preferencesRepository.setAutoplayEnabled(enabled)
+            if (enabled) {
+                playerController.maybeExtendDynamicQueue(force = true)
+            }
         }
+    }
+
+    fun setAudioEffectsConfig(config: com.noah060315.oneuimusic.player.AudioEffectsConfig) {
+        playerController.applyAudioEffectsConfig(config)
+        viewModelScope.launch { preferencesRepository.setAudioEffectsConfig(config) }
+    }
+
+    fun showStatusMessage(message: String) {
+        showStatus(message)
+    }
+
+    fun prewarmEngine() {
+        viewModelScope.launch { repository.prewarm() }
     }
 
     class Factory(
@@ -954,6 +1288,8 @@ class MainViewModel(
         private val feedCacheStore: FeedCacheStore,
         private val networkMonitor: NetworkMonitor,
         private val localMusicRepository: LocalMusicRepository,
+        private val localLibraryIndexer: LocalLibraryIndexer? = null,
+        private val localResolverDao: LocalResolverDao? = null,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T = MainViewModel(
@@ -963,6 +1299,8 @@ class MainViewModel(
             feedCacheStore = feedCacheStore,
             networkMonitor = networkMonitor,
             localMusicRepository = localMusicRepository,
+            localLibraryIndexer = localLibraryIndexer,
+            localResolverDao = localResolverDao,
         ) as T
     }
 }

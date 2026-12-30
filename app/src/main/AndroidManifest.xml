@@ -12,6 +12,20 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <queries>
+        <package android:name="com.samsung.android.smartmirroring" />
+        <package android:name="com.samsung.android.mdx.quickboard" />
+        <package android:name="com.samsung.android.oneconnect" />
+        <package android:name="com.sec.android.app.soundalive" />
+        <package android:name="com.samsung.android.app.watchmanager" />
+        <intent>
+            <action android:name="android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL" />
+        </intent>
+        <intent>
+            <action android:name="android.settings.CAST_SETTINGS" />
+        </intent>
+    </queries>
+
     <application
         android:name=".SamsungMusicApplication"
         android:allowBackup="true"
@@ -33,6 +47,39 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".widget.MusicWidgetConfigureActivity"
+            android:exported="true"
+            android:theme="@style/Theme.OneUiMusic">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
+        <receiver
+            android:name=".widget.PlayerWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_player_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_player_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.PlayerQueueWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_player_queue_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_player_queue_info" />
+        </receiver>
 
         <service
             android:name=".player.PlaybackService"

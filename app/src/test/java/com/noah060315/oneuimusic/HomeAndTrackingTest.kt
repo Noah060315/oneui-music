@@ -130,17 +130,24 @@ class HomeAndTrackingTest {
     }
 
     @Test
-    fun artworkCacheKeyStripsQueryOnGoogleHostsAndKeepsSizePath() {
+    fun artworkCacheKeyStripsQueryOnGoogleHostsAndKeepsTierSuffix() {
         assertEquals(
-            "https://lh3.googleusercontent.com/abc123=w544-h544",
+            "https://lh3.googleusercontent.com/abc123@544",
             ArtworkCache.cacheKey("https://lh3.googleusercontent.com/abc123=w544-h544?sqp=xyz&rs=123"),
         )
         assertEquals(
-            "https://yt3.ggpht.com/avatar=s544",
+            "https://lh3.googleusercontent.com/abc123@180",
+            ArtworkCache.cacheKey(
+                "https://lh3.googleusercontent.com/abc123=w544-h544?sqp=xyz&rs=123",
+                tier = com.noah060315.oneuimusic.ui.components.ArtworkTier.SMALL,
+            ),
+        )
+        assertEquals(
+            "https://yt3.ggpht.com/avatar@544",
             ArtworkCache.cacheKey("https://yt3.ggpht.com/avatar=s544?token=abc"),
         )
         assertEquals(
-            "https://example.com/cover.jpg?v=2",
+            "https://example.com/cover.jpg?v=2@544",
             ArtworkCache.cacheKey("https://example.com/cover.jpg?v=2"),
         )
         assertEquals("", ArtworkCache.cacheKey("   "))
