@@ -23,11 +23,6 @@ import android.view.View
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -41,13 +36,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.asComposeRenderEffect
-import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -80,10 +75,12 @@ val LocalSamsungBlurStatusCallback = staticCompositionLocalOf<(SamsungBlurStatus
  * - When `useSamsungBlur = true` (Now Playing, Mini Player, and Settings Live Preview), uses the
  *   balanced Samsung `SemBlurInfo` pipeline (`AndroidView` with a pre-allocated `96×192` fluid orb
  *   buffer throttled to ~24 fps + `RenderEffect` fallback on non-Samsung devices) and a single
- *   pre-baked `256×256` seamless organic satin-etched frosted-glass texture masked in one pass via
- *   `ComposeShader(DST_IN)` — zero offscreen `saveLayer` copies for smooth Galaxy A52+ performance.
+ *   pre-baked `256×256 ARGB_8888` isotropic band-pass organic micro-grain texture (bright frosted
+ *   crystals + subtle dark etched pits, zero low-frequency clouds or directional streaks) blended
+ *   directly over the moving glow via `SRC_OVER` + `ComposeShader(DST_IN)` — zero offscreen
+ *   `saveLayer` copies, zero continuous glint redraws, and region-clipped fillrate.
  * - When `useSamsungBlur = false` (Home spotlight cards inside `HorizontalPager`), keeps the fast
- *   pure-Compose `AsyncImage` + `RenderEffect` blur path sharing the same pre-baked organic texture.
+ *   pure-Compose `AsyncImage` + `RenderEffect` blur path sharing the same organic grain tile.
  */
 @Composable
 fun NativeBlurredCoverBackdrop(
@@ -185,10 +182,10 @@ fun NativeBlurredCoverBackdrop(
                 FrostedGlassOverlay(
                     effectiveGrain = effectiveGrain,
                     glassGlint = blurConfig.glassGlint.coerceIn(0f, 1f),
-                    fluidSpeed = blurConfig.fluidSpeed,
                     fluidReach = blurConfig.fluidReach,
                     clampedFluid = clampedFluid,
                     darkModeOverlay = darkModeOverlay,
+                    tintColor = coverPalette.highlight,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -285,11 +282,22 @@ fun NativeBlurredCoverBackdrop(
         )
 
         if (showFrostedTexture) {
+            val densityScale = (density.density / 2.625f).coerceIn(0.85f, 1.35f)
+            val holder = remember { FrostedPaintHolder() }
+            val alphaFloat = ((if (darkModeOverlay) 0.94f else 0.72f) * frostedTextureStrength).coerceIn(0f, 1f)
             Canvas(modifier = Modifier.fillMaxSize()) {
-                drawRect(
-                    brush = FrostedGlassTextureCache.unmaskedBrush,
-                    alpha = ((if (darkModeOverlay) 0.92f else 0.70f) * frostedTextureStrength).coerceIn(0f, 1f),
-                )
+                val w = size.width
+                val h = size.height
+                if (w <= 1f || h <= 1f) return@Canvas
+                drawIntoCanvas { canvas ->
+                    holder.drawUnmasked(
+                        nativeCanvas = canvas.nativeCanvas,
+                        width = w,
+                        height = h,
+                        scale = densityScale,
+                        alpha = alphaFloat,
+                    )
+                }
             }
         }
     }
@@ -358,72 +366,77 @@ private fun rememberSoftwareCoverBitmap(imageUrl: String?): Bitmap? {
 private fun FrostedGlassOverlay(
     effectiveGrain: Float,
     glassGlint: Float,
-    fluidSpeed: Float,
     fluidReach: Float,
     clampedFluid: Float,
     darkModeOverlay: Boolean,
+    tintColor: Color,
     modifier: Modifier = Modifier,
 ) {
-    val densityScale = (LocalDensity.current.density * 0.42f).coerceIn(0.65f, 1.85f)
-    val animateGlint = glassGlint > 0.01f && clampedFluid > 0.01f
-    val glintPhase = if (animateGlint) {
-        val infiniteTransition = rememberInfiniteTransition(label = "glassGlint")
-        val phase by infiniteTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = (2.0 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 28_000, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "glintPhase",
-        )
-        phase
-    } else {
-        0f
-    }
-
+    val densityScale = (LocalDensity.current.density / 2.625f).coerceIn(0.85f, 1.35f)
     val reach = fluidReach.coerceIn(0.20f, 1f)
     val maskStart = (1f - reach - 0.14f).coerceIn(0f, 0.85f)
     val maskFull = (1f - reach * 0.62f).coerceIn(maskStart + 0.05f, 1f)
     val applyMask = clampedFluid > 0.01f
-
-    val brushHolder = remember { FrostedBrushHolder() }
+    val sheenTintArgb = remember(tintColor, darkModeOverlay) {
+        val blend = if (darkModeOverlay) 0.30f else 0.12f
+        lerp(Color.White, tintColor, blend).toArgb()
+    }
+    val paintHolder = remember { FrostedPaintHolder() }
 
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
         if (w <= 1f || h <= 1f) return@Canvas
 
-        val hRounded = h.roundToInt()
-        val activeBrush = brushHolder.getOrBuild(
-            scale = densityScale,
-            applyVerticalMask = applyMask && hRounded > 1,
-            heightPx = hRounded,
-            maskStart = maskStart,
-            maskFull = maskFull,
-        )
-
-        if (effectiveGrain > 0.01f) {
-            drawRect(
-                brush = activeBrush,
-                alpha = ((if (darkModeOverlay) 0.96f else 0.70f) * effectiveGrain).coerceIn(0f, 1f),
-            )
-        }
-        if (animateGlint) {
-            val glintX = w * (0.50f + 0.25f * sin(glintPhase * fluidSpeed.coerceAtLeast(0.15f) + 0.8f))
-            val glintAlpha = (0.20f * glassGlint * clampedFluid).coerceIn(0f, 0.30f)
-            clipRect(left = 0f, top = h * maskStart, right = w, bottom = h) {
-                drawRect(
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            Color.White.copy(alpha = glintAlpha),
-                            Color.Transparent,
-                        ),
-                        start = Offset(glintX - w * 0.35f, h * 0.32f),
-                        end = Offset(glintX + w * 0.35f, h * 0.96f),
-                    ),
-                )
+        drawIntoCanvas { canvas ->
+            val nativeCanvas = canvas.nativeCanvas
+            if (applyMask) {
+                val topY = h * maskStart
+                if (effectiveGrain > 0.01f) {
+                    val baseAlpha = ((if (darkModeOverlay) 0.96f else 0.72f) * effectiveGrain).coerceIn(0f, 1f)
+                    paintHolder.drawMasked(
+                        nativeCanvas = nativeCanvas,
+                        width = w,
+                        height = h,
+                        topY = topY,
+                        fadeEndY = h * maskFull,
+                        scale = densityScale,
+                        alpha = baseAlpha,
+                    )
+                }
+                if (glassGlint > 0.01f) {
+                    val sheenAlpha = (0.085f * glassGlint * clampedFluid).coerceIn(0f, 0.14f)
+                    paintHolder.drawAmbientSheen(
+                        nativeCanvas = nativeCanvas,
+                        width = w,
+                        height = h,
+                        topY = topY,
+                        tintRgb = sheenTintArgb,
+                        alpha = sheenAlpha,
+                    )
+                }
+            } else {
+                // Mini Player & unmasked capsule fast path: single organic grain pass + whisper sheen
+                if (effectiveGrain > 0.01f) {
+                    val baseAlpha = ((if (darkModeOverlay) 0.94f else 0.72f) * effectiveGrain).coerceIn(0f, 1f)
+                    paintHolder.drawUnmasked(
+                        nativeCanvas = nativeCanvas,
+                        width = w,
+                        height = h,
+                        scale = densityScale,
+                        alpha = baseAlpha,
+                    )
+                }
+                if (glassGlint > 0.01f) {
+                    val sheenAlpha = (0.06f * glassGlint).coerceIn(0f, 0.09f)
+                    paintHolder.drawCapsuleSheen(
+                        nativeCanvas = nativeCanvas,
+                        width = w,
+                        height = h,
+                        tintRgb = sheenTintArgb,
+                        alpha = sheenAlpha,
+                    )
+                }
             }
         }
     }
@@ -814,180 +827,306 @@ private class FluidCoverCanvasView(context: Context) : View(context) {
     }
 }
 
-private class FrostedBrushHolder {
-    private var lastScale: Float = Float.NaN
-    private var lastApplyMask: Boolean = false
-    private var lastHeightPx: Int = -1
-    private var lastMaskStart: Float = Float.NaN
-    private var lastMaskFull: Float = Float.NaN
-    private var cachedBrush: ShaderBrush? = null
+/**
+ * Reusable zero-allocation native `Paint` + `BitmapShader` holder backed by the single shared
+ * `256×256 ARGB_8888` organic micro-grain tile. Standard `SRC_OVER` bright+dark balancing
+ * lets the moving glow shine directly through with zero `saveLayer` or `OVERLAY` readback.
+ */
+private class FrostedPaintHolder {
+    private val frostPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+    private val glintPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val tileMatrix = Matrix()
+    private val tileShader = BitmapShader(
+        FrostedGlassTextureCache.frostBitmap,
+        Shader.TileMode.REPEAT,
+        Shader.TileMode.REPEAT,
+    )
 
-    fun getOrBuild(
-        scale: Float,
-        applyVerticalMask: Boolean,
-        heightPx: Int,
-        maskStart: Float,
-        maskFull: Float,
-    ): ShaderBrush {
-        val current = cachedBrush
-        if (current != null &&
-            lastScale == scale &&
-            lastApplyMask == applyVerticalMask &&
-            lastHeightPx == heightPx &&
-            lastMaskStart == maskStart &&
-            lastMaskFull == maskFull
-        ) {
-            return current
+    private var lastScale: Float = Float.NaN
+    private var lastTopBucket: Int = -1
+    private var lastFadeBucket: Int = -1
+    private var lastMaskHeightBucket: Int = -1
+    private var cachedMaskedShader: ComposeShader? = null
+
+    private var lastGlintWidthBucket: Int = -1
+    private var lastGlintHeightBucket: Int = -1
+    private var lastGlintTopBucket: Int = -1
+    private var lastGlintAlphaBucket: Int = -1
+    private var lastGlintTintRgb: Int = 0
+    private var cachedGlintShader: RadialGradient? = null
+
+    private var lastSheenHeightBucket: Int = -1
+    private var lastSheenAlphaBucket: Int = -1
+    private var lastSheenTintRgb: Int = 0
+    private var cachedSheenShader: LinearGradient? = null
+
+    private fun ensureTileScale(scale: Float) {
+        val clamped = scale.coerceIn(0.75f, 1.5f)
+        if (lastScale != clamped) {
+            lastScale = clamped
+            tileMatrix.setScale(clamped, clamped)
+            tileShader.setLocalMatrix(tileMatrix)
         }
-        val built = FrostedGlassTextureCache.buildBrush(
-            scale = scale,
-            applyVerticalMask = applyVerticalMask,
-            heightPx = heightPx.toFloat(),
-            maskStart = maskStart,
-            maskFull = maskFull,
-        )
-        lastScale = scale
-        lastApplyMask = applyVerticalMask
-        lastHeightPx = heightPx
-        lastMaskStart = maskStart
-        lastMaskFull = maskFull
-        cachedBrush = built
-        return built
+    }
+
+    fun drawUnmasked(
+        nativeCanvas: AndroidCanvas,
+        width: Float,
+        height: Float,
+        scale: Float,
+        alpha: Float,
+    ) {
+        ensureTileScale(scale)
+        frostPaint.shader = tileShader
+        frostPaint.color = 0xFFFFFFFF.toInt()
+        frostPaint.alpha = (alpha * 255f).roundToInt().coerceIn(0, 255)
+        nativeCanvas.drawRect(0f, 0f, width, height, frostPaint)
+    }
+
+    fun drawMasked(
+        nativeCanvas: AndroidCanvas,
+        width: Float,
+        height: Float,
+        topY: Float,
+        fadeEndY: Float,
+        scale: Float,
+        alpha: Float,
+    ) {
+        ensureTileScale(scale)
+        val clampedTop = topY.coerceIn(0f, height - 1f)
+        val clampedFade = fadeEndY.coerceIn(clampedTop + 1f, height)
+        val topBucket = (clampedTop / 16f).roundToInt()
+        val fadeBucket = (clampedFade / 16f).roundToInt()
+        val hBucket = (height / 24f).roundToInt()
+
+        val shader = if (cachedMaskedShader != null &&
+            lastTopBucket == topBucket &&
+            lastFadeBucket == fadeBucket &&
+            lastMaskHeightBucket == hBucket
+        ) {
+            cachedMaskedShader!!
+        } else {
+            // DST is the organic bright+dark grain tile; SRC smoothly fades it into the moving glow.
+            val verticalFadeMask = LinearGradient(
+                0f,
+                clampedTop,
+                0f,
+                clampedFade,
+                intArrayOf(AndroidColor.TRANSPARENT, AndroidColor.BLACK),
+                floatArrayOf(0f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            val built = ComposeShader(tileShader, verticalFadeMask, PorterDuff.Mode.DST_IN)
+            lastTopBucket = topBucket
+            lastFadeBucket = fadeBucket
+            lastMaskHeightBucket = hBucket
+            cachedMaskedShader = built
+            built
+        }
+
+        frostPaint.shader = shader
+        frostPaint.color = 0xFFFFFFFF.toInt()
+        frostPaint.alpha = (alpha * 255f).roundToInt().coerceIn(0, 255)
+        nativeCanvas.drawRect(0f, clampedTop, width, height, frostPaint)
+    }
+
+    fun drawAmbientSheen(
+        nativeCanvas: AndroidCanvas,
+        width: Float,
+        height: Float,
+        topY: Float,
+        tintRgb: Int,
+        alpha: Float,
+    ) {
+        val clampedTop = topY.coerceIn(0f, height - 1f)
+        val wBucket = (width / 24f).roundToInt()
+        val hBucket = (height / 24f).roundToInt()
+        val topBucket = (clampedTop / 16f).roundToInt()
+        val alphaInt = (alpha * 255f).roundToInt().coerceIn(0, 255)
+        val alphaBucket = alphaInt / 3
+        val rgb = tintRgb and 0x00FFFFFF
+
+        val shader = if (cachedGlintShader != null &&
+            lastGlintWidthBucket == wBucket &&
+            lastGlintHeightBucket == hBucket &&
+            lastGlintTopBucket == topBucket &&
+            lastGlintAlphaBucket == alphaBucket &&
+            lastGlintTintRgb == rgb
+        ) {
+            cachedGlintShader!!
+        } else {
+            val radius = max(width, height - clampedTop) * 0.92f
+            val peak = (alphaInt shl 24) or rgb
+            val built = RadialGradient(
+                width * 0.50f,
+                height * 0.92f,
+                radius.coerceAtLeast(1f),
+                intArrayOf(peak, ((alphaInt / 3) shl 24) or rgb, rgb),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            lastGlintWidthBucket = wBucket
+            lastGlintHeightBucket = hBucket
+            lastGlintTopBucket = topBucket
+            lastGlintAlphaBucket = alphaBucket
+            lastGlintTintRgb = rgb
+            cachedGlintShader = built
+            built
+        }
+
+        glintPaint.shader = shader
+        glintPaint.alpha = 255
+        nativeCanvas.drawRect(0f, clampedTop, width, height, glintPaint)
+    }
+
+    fun drawCapsuleSheen(
+        nativeCanvas: AndroidCanvas,
+        width: Float,
+        height: Float,
+        tintRgb: Int,
+        alpha: Float,
+    ) {
+        val sheenBottom = height * 0.55f
+        val hBucket = (height / 8f).roundToInt()
+        val alphaInt = (alpha * 255f).roundToInt().coerceIn(0, 255)
+        val alphaBucket = alphaInt / 2
+        val rgb = tintRgb and 0x00FFFFFF
+
+        val shader = if (cachedSheenShader != null &&
+            lastSheenHeightBucket == hBucket &&
+            lastSheenAlphaBucket == alphaBucket &&
+            lastSheenTintRgb == rgb
+        ) {
+            cachedSheenShader!!
+        } else {
+            val built = LinearGradient(
+                0f,
+                0f,
+                0f,
+                sheenBottom,
+                intArrayOf((alphaInt shl 24) or rgb, rgb),
+                floatArrayOf(0f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            lastSheenHeightBucket = hBucket
+            lastSheenAlphaBucket = alphaBucket
+            lastSheenTintRgb = rgb
+            cachedSheenShader = built
+            built
+        }
+
+        glintPaint.shader = shader
+        glintPaint.alpha = 255
+        nativeCanvas.drawRect(0f, 0f, width, sheenBottom, glintPaint)
     }
 }
 
+/**
+ * Single shared `256×256 ARGB_8888` (256 KB) seamless, isotropic, band-pass organic glass grain.
+ *
+ * Unlike repeating cloud blobs or directional brushed noise, this generator:
+ * 1. Draws zero-mean bell-curve (Irwin-Hall 3-sample) noise for organic film/mineral density.
+ * 2. Applies an isotropic separable `[1, 2, 1]/4` micro-softening pass so grains read as rounded
+ *    sandblasted glass facets instead of harsh square static.
+ * 3. Subtracts an `O(N)` toroidal separable `9×9` local mean so low-frequency blotches and
+ *    tiling seams are mathematically eliminated.
+ * 4. Maps positive residuals to faint luminous white crystals and negative residuals to faint
+ *    etched dark micro-pits so the moving glow shines vibrantly right through real surface depth.
+ */
 private object FrostedGlassTextureCache {
     private const val TILE_SIZE = 256
+    private const val MEAN_RADIUS = 4 // 9x9 toroidal box mean
 
-    private val frostBitmap: Bitmap by lazy {
-        val cloud16 = makePeriodicGrid(16, 0x13579BDF)
-        val cloud32 = makePeriodicGrid(32, 0x2468ACE1)
-        val rawNoise = FloatArray(TILE_SIZE * TILE_SIZE)
+    val frostBitmap: Bitmap by lazy {
+        val total = TILE_SIZE * TILE_SIZE
+        val mask = TILE_SIZE - 1
+        val bufA = FloatArray(total)
+        val bufB = FloatArray(total)
+
+        // Step 1: Zero-mean organic bell-curve noise (3 independent uniform samples)
         var state = 0x9E3779B9.toInt()
-        for (i in rawNoise.indices) {
-            state = state xor (state shl 13)
-            state = state xor (state ushr 17)
-            state = state xor (state shl 5)
-            rawNoise[i] = (state and 0xFF) / 255f
+        for (i in 0 until total) {
+            var sum = 0f
+            repeat(3) {
+                state = state xor (state shl 13)
+                state = state xor (state ushr 17)
+                state = state xor (state shl 5)
+                sum += (state and 0xFFFF) / 65535f
+            }
+            bufA[i] = sum / 3f - 0.5f
         }
 
-        val pixels = IntArray(TILE_SIZE * TILE_SIZE)
+        // Step 2: Separable isotropic [0.25, 0.50, 0.25] micro-softening (bufA -> bufB -> bufA)
         for (y in 0 until TILE_SIZE) {
-            val fy = y.toFloat() / TILE_SIZE
-            val ym = (y - 1 + TILE_SIZE) % TILE_SIZE
-            val yp = (y + 1) % TILE_SIZE
             val rowOff = y * TILE_SIZE
-            val rowUp = ym * TILE_SIZE
-            val rowDn = yp * TILE_SIZE
-
             for (x in 0 until TILE_SIZE) {
-                val fx = x.toFloat() / TILE_SIZE
-                val xm = (x - 1 + TILE_SIZE) % TILE_SIZE
-                val xp = (x + 1) % TILE_SIZE
+                val xm = (x - 1) and mask
+                val xp = (x + 1) and mask
+                bufB[rowOff + x] = bufA[rowOff + xm] * 0.25f +
+                    bufA[rowOff + x] * 0.50f +
+                    bufA[rowOff + xp] * 0.25f
+            }
+        }
+        for (y in 0 until TILE_SIZE) {
+            val rowOff = y * TILE_SIZE
+            val rowUp = ((y - 1) and mask) * TILE_SIZE
+            val rowDn = ((y + 1) and mask) * TILE_SIZE
+            for (x in 0 until TILE_SIZE) {
+                bufA[rowOff + x] = bufB[rowUp + x] * 0.25f +
+                    bufB[rowOff + x] * 0.50f +
+                    bufB[rowDn + x] * 0.25f
+            }
+        }
 
-                // Smooth organic periodic frost clouds
-                val cloud = 0.62f * samplePeriodic(cloud16, 16, fx, fy) +
-                    0.38f * samplePeriodic(cloud32, 32, fx + 0.19f, fy + 0.37f)
+        // Step 3: Fast O(N) toroidal separable 9x9 local mean (bufA -> bufB -> mean)
+        val mean = FloatArray(total)
+        val invWin = 1f / (MEAN_RADIUS * 2 + 1)
+        for (y in 0 until TILE_SIZE) {
+            val rowOff = y * TILE_SIZE
+            var acc = 0f
+            for (k in -MEAN_RADIUS..MEAN_RADIUS) {
+                acc += bufA[rowOff + (k and mask)]
+            }
+            bufB[rowOff] = acc * invWin
+            for (x in 1 until TILE_SIZE) {
+                val addIdx = (x + MEAN_RADIUS) and mask
+                val subIdx = (x - MEAN_RADIUS - 1) and mask
+                acc += bufA[rowOff + addIdx] - bufA[rowOff + subIdx]
+                bufB[rowOff + x] = acc * invWin
+            }
+        }
+        for (x in 0 until TILE_SIZE) {
+            var acc = 0f
+            for (k in -MEAN_RADIUS..MEAN_RADIUS) {
+                acc += bufB[((k and mask) * TILE_SIZE) + x]
+            }
+            mean[x] = acc * invWin
+            for (y in 1 until TILE_SIZE) {
+                val addRow = ((y + MEAN_RADIUS) and mask) * TILE_SIZE
+                val subRow = ((y - MEAN_RADIUS - 1) and mask) * TILE_SIZE
+                acc += bufB[addRow + x] - bufB[subRow + x]
+                mean[y * TILE_SIZE + x] = acc * invWin
+            }
+        }
 
-                // Subtle horizontal satin anisotropy + 3x3 high-pass blue-noise crystalline grain
-                val cur = rawNoise[rowOff + x]
-                val right = rawNoise[rowOff + xp]
-                val aniso = 0.78f * cur + 0.22f * right
-                val neighbors = (
-                    rawNoise[rowUp + x] + rawNoise[rowDn + x] +
-                        rawNoise[rowOff + xm] + rawNoise[rowOff + xp]
-                    ) * 0.25f
-                val highPass = (aniso - neighbors).coerceIn(-0.6f, 0.6f)
-
-                // Translucent satin frost haze + delicate crystalline silica highlights (no dark pebble crevices)
-                val baseSatin = 0.018f + cloud * 0.044f
-                val grainDelta = highPass * 0.075f
-                val sparkle = if (cur > 0.90f && highPass > 0.18f) (cur - 0.90f) * 0.95f else 0f
-                val alphaFloat = (baseSatin + grainDelta + sparkle).coerceIn(0f, 0.20f)
-                val alpha = (alphaFloat * 255f).roundToInt().coerceIn(0, 255)
-                pixels[rowOff + x] = (alpha shl 24) or 0x00FFFFFF
+        // Step 4: Balanced luminous + etched micro-grain (standard SRC_OVER premultiplied on upload)
+        val pixels = IntArray(total)
+        for (i in 0 until total) {
+            val detail = (bufA[i] - mean[i]) * 2.4f
+            if (detail >= 0f) {
+                val alpha = (detail * 0.44f).coerceIn(0f, 0.22f)
+                val aByte = (alpha * 255f).roundToInt().coerceIn(0, 255)
+                pixels[i] = (aByte shl 24) or 0x00FFFFFF
+            } else {
+                val alpha = ((-detail) * 0.34f).coerceIn(0f, 0.16f)
+                val aByte = (alpha * 255f).roundToInt().coerceIn(0, 255)
+                pixels[i] = aByte shl 24
             }
         }
 
         Bitmap.createBitmap(TILE_SIZE, TILE_SIZE, Bitmap.Config.ARGB_8888).apply {
             setPixels(pixels, 0, TILE_SIZE, 0, 0, TILE_SIZE, TILE_SIZE)
         }
-    }
-
-    val unmaskedBrush: ShaderBrush by lazy {
-        buildBrush(scale = 1.0f, applyVerticalMask = false, heightPx = 0f, maskStart = 0f, maskFull = 0f)
-    }
-
-    fun buildBrush(
-        scale: Float,
-        applyVerticalMask: Boolean,
-        heightPx: Float,
-        maskStart: Float,
-        maskFull: Float,
-    ): ShaderBrush {
-        val tileShader = BitmapShader(
-            frostBitmap,
-            Shader.TileMode.REPEAT,
-            Shader.TileMode.REPEAT,
-        )
-        val matrix = Matrix()
-        val s = scale.coerceIn(0.5f, 2.5f)
-        matrix.setScale(s, s)
-        tileShader.setLocalMatrix(matrix)
-
-        if (!applyVerticalMask || heightPx <= 1f) {
-            return ShaderBrush(tileShader)
-        }
-
-        val maskShader = LinearGradient(
-            0f,
-            0f,
-            0f,
-            heightPx,
-            intArrayOf(
-                AndroidColor.TRANSPARENT,
-                AndroidColor.TRANSPARENT,
-                AndroidColor.BLACK,
-                AndroidColor.BLACK,
-            ),
-            floatArrayOf(0f, maskStart, maskFull, 1f),
-            Shader.TileMode.CLAMP,
-        )
-        return ShaderBrush(ComposeShader(tileShader, maskShader, PorterDuff.Mode.DST_IN))
-    }
-
-    private fun makePeriodicGrid(dim: Int, seed: Int): FloatArray {
-        val out = FloatArray(dim * dim)
-        var state = seed
-        for (i in out.indices) {
-            state = state xor (state shl 13)
-            state = state xor (state ushr 17)
-            state = state xor (state shl 5)
-            out[i] = (state and 0xFFFF) / 65535f
-        }
-        return out
-    }
-
-    private fun samplePeriodic(grid: FloatArray, dim: Int, fx: Float, fy: Float): Float {
-        val wx = (fx % 1f + 1f) % 1f
-        val wy = (fy % 1f + 1f) % 1f
-        val gx = wx * dim
-        val gy = wy * dim
-        val x0 = gx.toInt() % dim
-        val y0 = gy.toInt() % dim
-        val x1 = (x0 + 1) % dim
-        val y1 = (y0 + 1) % dim
-        val tx = gx - gx.toInt()
-        val ty = gy - gy.toInt()
-        val ux = tx * tx * (3f - 2f * tx)
-        val uy = ty * ty * (3f - 2f * ty)
-        val a = grid[y0 * dim + x0]
-        val b = grid[y0 * dim + x1]
-        val c = grid[y1 * dim + x0]
-        val d = grid[y1 * dim + x1]
-        val ab = a + (b - a) * ux
-        val cd = c + (d - c) * ux
-        return ab + (cd - ab) * uy
     }
 }
 

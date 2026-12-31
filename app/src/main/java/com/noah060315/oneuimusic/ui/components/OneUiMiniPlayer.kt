@@ -5,6 +5,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -105,6 +106,13 @@ fun OneUiMiniPlayer(
             .padding(horizontal = MiniPlayerMetrics.HorizontalMargin)
             .height(MiniPlayerMetrics.Height)
             .clip(MiniPlayerMetrics.Shape)
+            .border(
+                width = 0.75.dp,
+                brush = Brush.verticalGradient(
+                    colors = listOf(colors.floatingBorderTop, colors.floatingBorderBottom),
+                ),
+                shape = MiniPlayerMetrics.Shape,
+            )
     } else {
         modifier
             .fillMaxWidth()

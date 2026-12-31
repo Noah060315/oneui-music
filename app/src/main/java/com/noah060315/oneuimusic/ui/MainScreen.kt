@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -593,11 +594,28 @@ fun MainScreen(
                     }
 
                     // Continuous blurred sheet container expanding from mini-player dock to edge-to-edge
+                    val rimAlpha = (1f - p / 0.35f).coerceIn(0f, 1f)
                     Box(
                         modifier = Modifier
                             .offset { IntOffset(sheetLeftPx.roundToInt(), sheetTopPx.roundToInt()) }
                             .size(width = sheetWidth, height = sheetHeight)
-                            .clip(sheetShape),
+                            .clip(sheetShape)
+                            .then(
+                                if (rimAlpha > 0.01f) {
+                                    Modifier.border(
+                                        width = 0.75.dp,
+                                        brush = Brush.verticalGradient(
+                                            colors = listOf(
+                                                colors.floatingBorderTop.copy(alpha = colors.floatingBorderTop.alpha * rimAlpha),
+                                                colors.floatingBorderBottom.copy(alpha = colors.floatingBorderBottom.alpha * rimAlpha),
+                                            ),
+                                        ),
+                                        shape = sheetShape,
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            ),
                     ) {
                         NativeBlurredCoverBackdrop(
                             imageUrl = activeTrack.thumbnailUrl,
