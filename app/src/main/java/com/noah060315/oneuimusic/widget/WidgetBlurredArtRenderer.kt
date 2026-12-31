@@ -177,25 +177,28 @@ object WidgetBlurredArtRenderer {
             }
             contentCanvas.drawRect(bounds, gradPaint)
             if (hasCover) {
-                val safeCover = if (coverBitmap.config == Bitmap.Config.HARDWARE) {
-                    coverBitmap.copy(Bitmap.Config.ARGB_8888, false) ?: coverBitmap
-                } else {
-                    coverBitmap
+                val safePair = toSoftwareBitmapOrNull(coverBitmap)
+                if (safePair != null) {
+                    val (safeCover, shouldRecycleCover) = safePair
+                    val smallW = 64
+                    val smallH = ((h.toFloat() / w.toFloat()) * smallW).roundToInt().coerceIn(18, 64)
+                    val scaled = Bitmap.createBitmap(smallW, smallH, Bitmap.Config.ARGB_8888)
+                    try {
+                        val scaleCanvas = Canvas(scaled)
+                        val coverCrop = centerCropRect(safeCover.width, safeCover.height, smallW.toFloat() / smallH.toFloat())
+                        scaleCanvas.drawBitmap(safeCover, coverCrop, Rect(0, 0, smallW, smallH), Paint(Paint.FILTER_BITMAP_FLAG))
+                        val rawPixels = IntArray(smallW * smallH)
+                        scaled.getPixels(rawPixels, 0, smallW, 0, 0, smallW, smallH)
+                        scaled.setPixels(boxBlurArgbPixels(rawPixels, smallW, smallH, radius = 5), 0, smallW, 0, 0, smallW, smallH)
+                        val overlayPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG).apply {
+                            this.alpha = 56
+                        }
+                        contentCanvas.drawBitmap(scaled, null, RectF(-6f, -6f, w + 6f, h + 6f), overlayPaint)
+                    } finally {
+                        scaled.recycle()
+                        if (shouldRecycleCover) safeCover.recycle()
+                    }
                 }
-                val smallW = 64
-                val smallH = ((h.toFloat() / w.toFloat()) * smallW).roundToInt().coerceIn(18, 64)
-                val scaled = Bitmap.createBitmap(smallW, smallH, Bitmap.Config.ARGB_8888)
-                val scaleCanvas = Canvas(scaled)
-                val coverCrop = centerCropRect(safeCover.width, safeCover.height, smallW.toFloat() / smallH.toFloat())
-                scaleCanvas.drawBitmap(safeCover, coverCrop, Rect(0, 0, smallW, smallH), Paint(Paint.FILTER_BITMAP_FLAG))
-                val rawPixels = IntArray(smallW * smallH)
-                scaled.getPixels(rawPixels, 0, smallW, 0, 0, smallW, smallH)
-                scaled.setPixels(boxBlurArgbPixels(rawPixels, smallW, smallH, radius = 5), 0, smallW, 0, 0, smallW, smallH)
-                val overlayPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG).apply {
-                    this.alpha = 56
-                }
-                contentCanvas.drawBitmap(scaled, null, RectF(-6f, -6f, w + 6f, h + 6f), overlayPaint)
-                scaled.recycle()
             }
             val frostPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = getFrostGrainShader()
@@ -210,26 +213,32 @@ object WidgetBlurredArtRenderer {
             val filterPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
 
             if (hasWallpaper) {
-                val safeWp = if (wallpaperBitmap.config == Bitmap.Config.HARDWARE) {
-                    wallpaperBitmap.copy(Bitmap.Config.ARGB_8888, false) ?: wallpaperBitmap
-                } else {
-                    wallpaperBitmap
+                val wpPair = toSoftwareBitmapOrNull(wallpaperBitmap)
+                if (wpPair != null) {
+                    val (safeWp, shouldRecycleWp) = wpPair
+                    try {
+                        val wpCrop = centerCropRect(safeWp.width, safeWp.height, smallW.toFloat() / smallH.toFloat())
+                        scaleCanvas.drawBitmap(safeWp, wpCrop, Rect(0, 0, smallW, smallH), filterPaint)
+                    } finally {
+                        if (shouldRecycleWp) safeWp.recycle()
+                    }
                 }
-                val wpCrop = centerCropRect(safeWp.width, safeWp.height, smallW.toFloat() / smallH.toFloat())
-                scaleCanvas.drawBitmap(safeWp, wpCrop, Rect(0, 0, smallW, smallH), filterPaint)
             }
 
             if (hasCover) {
-                val safeCover = if (coverBitmap.config == Bitmap.Config.HARDWARE) {
-                    coverBitmap.copy(Bitmap.Config.ARGB_8888, false) ?: coverBitmap
-                } else {
-                    coverBitmap
+                val coverPair = toSoftwareBitmapOrNull(coverBitmap)
+                if (coverPair != null) {
+                    val (safeCover, shouldRecycleCover) = coverPair
+                    try {
+                        val coverCrop = centerCropRect(safeCover.width, safeCover.height, smallW.toFloat() / smallH.toFloat())
+                        val coverPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG).apply {
+                            alpha = if (hasWallpaper) 128 else 255
+                        }
+                        scaleCanvas.drawBitmap(safeCover, coverCrop, Rect(0, 0, smallW, smallH), coverPaint)
+                    } finally {
+                        if (shouldRecycleCover) safeCover.recycle()
+                    }
                 }
-                val coverCrop = centerCropRect(safeCover.width, safeCover.height, smallW.toFloat() / smallH.toFloat())
-                val coverPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG).apply {
-                    alpha = if (hasWallpaper) 128 else 255
-                }
-                scaleCanvas.drawBitmap(safeCover, coverCrop, Rect(0, 0, smallW, smallH), coverPaint)
             }
 
             val rawPixels = IntArray(smallW * smallH)
@@ -314,30 +323,41 @@ object WidgetBlurredArtRenderer {
         cornerRadiusPx: Float,
     ): Bitmap {
         val sz = sizePx.coerceAtLeast(32)
-        val safeSrc = if (source.config == Bitmap.Config.HARDWARE) {
-            source.copy(Bitmap.Config.ARGB_8888, false) ?: source
-        } else {
-            source
-        }
-        val cropped = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
-        val cropCanvas = Canvas(cropped)
-        val srcRect = centerCropRect(safeSrc.width, safeSrc.height, 1f)
-        cropCanvas.drawBitmap(
-            safeSrc,
-            srcRect,
-            Rect(0, 0, sz, sz),
-            Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG),
-        )
-
         val out = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = BitmapShader(cropped, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        val safePair = toSoftwareBitmapOrNull(source) ?: return out
+        val (safeSrc, shouldRecycleSrc) = safePair
+        val cropped = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
+        try {
+            val cropCanvas = Canvas(cropped)
+            val srcRect = centerCropRect(safeSrc.width, safeSrc.height, 1f)
+            cropCanvas.drawBitmap(
+                safeSrc,
+                srcRect,
+                Rect(0, 0, sz, sz),
+                Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG),
+            )
+
+            val canvas = Canvas(out)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = BitmapShader(cropped, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            }
+            val bounds = RectF(0f, 0f, sz.toFloat(), sz.toFloat())
+            canvas.drawRoundRect(bounds, cornerRadiusPx, cornerRadiusPx, paint)
+        } finally {
+            cropped.recycle()
+            if (shouldRecycleSrc) safeSrc.recycle()
         }
-        val bounds = RectF(0f, 0f, sz.toFloat(), sz.toFloat())
-        canvas.drawRoundRect(bounds, cornerRadiusPx, cornerRadiusPx, paint)
-        cropped.recycle()
         return out
+    }
+
+    private fun toSoftwareBitmapOrNull(bitmap: Bitmap?): Pair<Bitmap, Boolean>? {
+        if (bitmap == null || bitmap.isRecycled) return null
+        return if (bitmap.config == Bitmap.Config.HARDWARE) {
+            val copy = runCatching { bitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: return null
+            copy to true
+        } else {
+            bitmap to false
+        }
     }
 
     private fun centerCropRect(srcW: Int, srcH: Int, targetAspect: Float): Rect {

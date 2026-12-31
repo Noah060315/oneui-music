@@ -114,7 +114,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        (application as? SamsungMusicApplication)?.container?.playerController?.flushPersistedPlaybackState()
+        val app = application as? SamsungMusicApplication
+        if (app != null && app.isContainerReady) {
+            app.container.playerController.flushPersistedPlaybackState()
+        }
         super.onStop()
     }
 

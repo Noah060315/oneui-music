@@ -173,7 +173,7 @@ fun HomeRowOrderSheet(
                         .heightIn(max = 380.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    itemsIndexed(rows, key = { _, row -> row.key }) { index, row ->
+                    itemsIndexed(rows, key = { idx, row -> "${idx}_${row.key}" }) { index, row ->
                         val canMoveUp = index > 0
                         val canMoveDown = index < rows.lastIndex
                         Row(

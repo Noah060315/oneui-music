@@ -27,6 +27,9 @@ import com.noah060315.oneuimusic.player.MusicPlayerController
 import com.noah060315.oneuimusic.player.PlaybackEngineBridge
 import com.noah060315.oneuimusic.player.SamsungAudioEffectsController
 import com.noah060315.oneuimusic.widget.MusicWidgetUpdater
+import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -40,7 +43,10 @@ import java.util.concurrent.TimeUnit
 
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
-    val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val coroutineExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.e("SamsungMusicApp", "Unhandled coroutine exception", throwable)
+    }
+    val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + coroutineExceptionHandler)
     val musicRepository = InnerTubeMusicRepository(appContext)
     val preferencesRepository = UserPreferencesRepository(appContext)
     val feedCacheStore = FeedCacheStore(appContext)
@@ -72,17 +78,20 @@ class AppContainer(context: Context) {
         // Debounced cold-start incremental local audio scan (keeps startup instantaneous)
         applicationScope.launch(Dispatchers.IO) {
             delay(3_000L)
-            localLibraryIndexer.syncIncremental()
+            runCatching { localLibraryIndexer.syncIncremental() }
+                .onFailure { if (it is CancellationException) throw it }
         }
         // Warm up stream extraction in background only when internet is available, and re-warm on reconnect.
         applicationScope.launch(Dispatchers.IO) {
             var wasOnline = networkMonitor.isOnline.value
             if (wasOnline) {
-                musicRepository.prewarm()
+                runCatching { musicRepository.prewarm() }
+                    .onFailure { if (it is CancellationException) throw it }
             }
             networkMonitor.isOnline.collect { online ->
                 if (online && !wasOnline) {
-                    musicRepository.onNetworkReconnected()
+                    runCatching { musicRepository.onNetworkReconnected() }
+                        .onFailure { if (it is CancellationException) throw it }
                 }
                 wasOnline = online
             }
@@ -94,6 +103,9 @@ class SamsungMusicApplication : Application(), SingletonImageLoader.Factory {
 
     lateinit var container: AppContainer
         private set
+
+    val isContainerReady: Boolean
+        get() = ::container.isInitialized
 
     private val imageOkHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()

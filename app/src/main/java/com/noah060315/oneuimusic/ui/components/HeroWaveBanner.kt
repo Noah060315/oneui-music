@@ -61,12 +61,15 @@ fun HeroWaveBanner(
         if (banners.size <= 1) return@LaunchedEffect
         while (true) {
             delay(5_000L)
-            if (!pagerState.isScrollInProgress) {
-                val next = (pagerState.currentPage + 1) % banners.size
-                pagerState.animateScrollToPage(
-                    page = next,
-                    animationSpec = tween(durationMillis = 480, easing = OneUiMotion.StandardEasing),
-                )
+            val count = banners.size
+            if (count > 1 && !pagerState.isScrollInProgress) {
+                val next = (pagerState.currentPage + 1) % count
+                runCatching {
+                    pagerState.animateScrollToPage(
+                        page = next,
+                        animationSpec = tween(durationMillis = 480, easing = OneUiMotion.StandardEasing),
+                    )
+                }
             }
         }
     }
@@ -77,7 +80,7 @@ fun HeroWaveBanner(
         pageSpacing = 12.dp,
         modifier = modifier.fillMaxWidth(),
     ) { pageIndex ->
-        val slide = banners[pageIndex]
+        val slide = banners.getOrNull(pageIndex) ?: return@HorizontalPager
         val targetItem = slide.featuredItem ?: slide.tracks.firstOrNull()
         val artUrl = slide.thumbnailUrl ?: targetItem?.thumbnailUrl
         val isSlidePlaying = isPlaying &&

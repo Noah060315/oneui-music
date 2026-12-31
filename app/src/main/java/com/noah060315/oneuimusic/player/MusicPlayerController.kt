@@ -388,23 +388,26 @@ class MusicPlayerController(
     }
 
     private fun ensureServiceAndPlayer(): ExoPlayer? {
+        val existingFuture = controllerFuture
+        if (existingFuture != null && existingFuture.isDone && mediaController == null && PlaybackEngineBridge.exoPlayer == null) {
+            runCatching { MediaController.releaseFuture(existingFuture) }
+            controllerFuture = null
+        }
         if (controllerFuture == null) {
             val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
             val future = MediaController.Builder(context, token).buildAsync()
             controllerFuture = future
             future.addListener(
                 {
-                    mediaController = runCatching { future.get() }.getOrNull()
+                    val controller = runCatching { future.get() }.getOrNull()
+                    if (controller != null) {
+                        mediaController = controller
+                    } else if (controllerFuture === future) {
+                        controllerFuture = null
+                    }
                 },
                 androidx.core.content.ContextCompat.getMainExecutor(context),
             )
-        }
-        PlaybackEngineBridge.exoPlayer?.let { return it }
-        runCatching {
-            val intent = Intent(context, PlaybackService::class.java)
-            androidx.core.content.ContextCompat.startForegroundService(context, intent)
-        }.onFailure {
-            runCatching { context.startService(Intent(context, PlaybackService::class.java)) }
         }
         return PlaybackEngineBridge.exoPlayer
     }
@@ -671,6 +674,7 @@ class MusicPlayerController(
         }
 
         val generation = transitionTracker.beginTransition()
+        PlaybackEngineBridge.lastKnownPositionMs = startPositionMs.coerceAtLeast(0L)
         stopCurrentAudioImmediately()
         ensureServiceAndPlayer()
 
@@ -1197,8 +1201,13 @@ class MusicPlayerController(
         val current = _state.value
         val activeTrack = current.currentTrack ?: return
         if (activeTrack.isLocal || activeIsLocalRouted) return
-        val resumePosMs = PlaybackEngineBridge.exoPlayer?.currentPosition?.coerceAtLeast(0L)
-            ?: current.positionMs
+        val resumePosMs = (
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                PlaybackEngineBridge.exoPlayer?.currentPosition?.coerceAtLeast(0L)
+            } else {
+                null
+            }
+            ) ?: current.positionMs
         excludedClientsForCurrent.clear()
         retryCountForCurrent = 0
         resolveJob?.cancel()
@@ -1271,10 +1280,17 @@ class MusicPlayerController(
             return
         }
         val player = ensureServiceAndPlayer() ?: return
-        if (player.isPlaying) {
-            player.pause()
+        val toggleAction = {
+            if (player.isPlaying) {
+                player.pause()
+            } else {
+                player.play()
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            toggleAction()
         } else {
-            player.play()
+            scope.launch(Dispatchers.Main.immediate) { toggleAction() }
         }
     }
 
@@ -1335,17 +1351,25 @@ class MusicPlayerController(
         } else if (!activeTrack.isLocal) {
             playbackReporter.onSeek(fromPositionMs = current.positionMs, toPositionMs = clamped)
         }
+        PlaybackEngineBridge.lastKnownPositionMs = clamped
         _state.update { it.copy(positionMs = clamped) }
         persistPlaybackState(force = true)
 
         if (!transitionTracker.isLoadedCurrent()) return
         val playable = activePlayable
         val player = PlaybackEngineBridge.exoPlayer ?: return
-        if (!activeIsLocalRouted && playable is PlayableStream.Sabr) {
-            PlaybackEngineBridge.playStream(context, player, activeTrack, playable, clamped)
-            audioEffectsController.attachToPlayer(player, latestPreferences.audioEffectsConfig)
+        val seekAction = {
+            if (!activeIsLocalRouted && playable is PlayableStream.Sabr) {
+                PlaybackEngineBridge.playStream(context, player, activeTrack, playable, clamped)
+                audioEffectsController.attachToPlayer(player, latestPreferences.audioEffectsConfig)
+            } else {
+                player.seekTo(clamped)
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            seekAction()
         } else {
-            player.seekTo(clamped)
+            scope.launch(Dispatchers.Main.immediate) { seekAction() }
         }
     }
 
@@ -1560,6 +1584,7 @@ class MusicPlayerController(
                 val player = PlaybackEngineBridge.exoPlayer
                 if (player != null && transitionTracker.isLoadedCurrent()) {
                     val pos = player.currentPosition.coerceAtLeast(0L)
+                    PlaybackEngineBridge.lastKnownPositionMs = pos
                     val dur = player.duration.takeIf { it > 0L } ?: _state.value.durationMs
                     val fmt = player.audioFormat
                     if (activeIsLocalRouted) {

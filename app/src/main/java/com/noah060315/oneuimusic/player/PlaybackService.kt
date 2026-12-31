@@ -67,6 +67,7 @@ import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -109,19 +110,25 @@ private class CoilBitmapLoader(context: Context) : BitmapLoader {
 
     override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> {
         val future = SettableFuture.create<Bitmap>()
-        executor.execute {
-            try {
-                val bitmap = BitmapFactory.decodeByteArray(data, 0, data.size)
-                if (bitmap != null) {
-                    future.set(bitmap)
-                } else {
-                    future.setException(IllegalArgumentException("Could not decode artwork bytes"))
+        runCatching {
+            executor.execute {
+                try {
+                    val bitmap = BitmapFactory.decodeByteArray(data, 0, data.size)
+                    if (bitmap != null) {
+                        future.set(bitmap)
+                    } else {
+                        future.setException(IllegalArgumentException("Could not decode artwork bytes"))
+                    }
+                } catch (t: Throwable) {
+                    future.setException(t)
                 }
-            } catch (t: Throwable) {
-                future.setException(t)
             }
-        }
+        }.onFailure { future.setException(it) }
         return future
+    }
+
+    fun shutdown() {
+        executor.shutdownNow()
     }
 
     override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> {
@@ -214,6 +221,9 @@ object PlaybackEngineBridge {
     @Volatile
     var repeatMode: RepeatMode = RepeatMode.OFF
 
+    @Volatile
+    var lastKnownPositionMs: Long = 0L
+
     var onPlayerAttached: ((ExoPlayer) -> Unit)? = null
     var onSkipNextRequested: (() -> Unit)? = null
     var onSkipPreviousRequested: (() -> Unit)? = null
@@ -288,6 +298,7 @@ object PlaybackEngineBridge {
     @OptIn(UnstableApi::class)
     fun stopCurrent(player: ExoPlayer) {
         isTrackTransitioning = true
+        lastKnownPositionMs = 0L
         player.playWhenReady = false
         player.stop()
         directMultichannelMonitor?.clearActiveFormat()
@@ -343,8 +354,10 @@ object PlaybackEngineBridge {
         )
         val source = ProgressiveMediaSource.Factory(routingFactory).createMediaSource(item)
         applyOffloadModeForFormat(player, null)
+        val safeStartMs = startPositionMs.coerceAtLeast(0L)
+        lastKnownPositionMs = safeStartMs
         isTrackTransitioning = false
-        player.setMediaSource(source, startPositionMs.coerceAtLeast(0L))
+        player.setMediaSource(source, safeStartMs)
         player.prepare()
         player.playWhenReady = true
     }
@@ -399,9 +412,11 @@ object PlaybackEngineBridge {
         )
         val source = ProgressiveMediaSource.Factory(routingFactory).createMediaSource(item)
         applyOffloadModeForFormat(player, null)
+        val safeStartMs = startPositionMs.coerceAtLeast(0L)
+        lastKnownPositionMs = safeStartMs
         isTrackTransitioning = false
         player.playWhenReady = false
-        player.setMediaSource(source, startPositionMs.coerceAtLeast(0L))
+        player.setMediaSource(source, safeStartMs)
         player.prepare()
     }
 
@@ -464,7 +479,7 @@ object PlaybackEngineBridge {
                     .build()
                 val factory = SabrDataSource.Factory(
                     sabrStream = playable,
-                    playbackPositionMs = { player.currentPosition.coerceAtLeast(0L) },
+                    playbackPositionMs = { lastKnownPositionMs },
                     startMs = startPositionMs,
                 )
                 ProgressiveMediaSource.Factory(factory)
@@ -489,8 +504,10 @@ object PlaybackEngineBridge {
                 .build()
         }
 
+        val safeStartMs = startPositionMs.coerceAtLeast(0L)
+        lastKnownPositionMs = safeStartMs
         isTrackTransitioning = false
-        player.setMediaSource(source, startPositionMs.coerceAtLeast(0L))
+        player.setMediaSource(source, safeStartMs)
         player.prepare()
         player.playWhenReady = true
     }
@@ -504,7 +521,7 @@ object PlaybackEngineBridge {
  */
 @OptIn(UnstableApi::class)
 private class QueueAwareForwardingPlayer(player: ExoPlayer) : ForwardingPlayer(player) {
-    private val wrappedListeners = HashMap<Player.Listener, Player.Listener>()
+    private val wrappedListeners = ConcurrentHashMap<Player.Listener, Player.Listener>()
 
     private fun hasTrack(): Boolean =
         PlaybackEngineBridge.hasActiveTrack || super.getMediaItemCount() > 0
@@ -642,6 +659,7 @@ class PlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
     private var trackSelector: DefaultTrackSelector? = null
+    private var coilBitmapLoader: CoilBitmapLoader? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val playerListener = object : Player.Listener {
@@ -863,7 +881,8 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
-        val bitmapLoader = CacheBitmapLoader(CoilBitmapLoader(this))
+        val rawBitmapLoader = CoilBitmapLoader(this).also { coilBitmapLoader = it }
+        val bitmapLoader = CacheBitmapLoader(rawBitmapLoader)
         mediaSession = MediaSession.Builder(this, forwardingPlayer)
             .setSessionActivity(sessionActivity)
             .setBitmapLoader(bitmapLoader)
@@ -900,9 +919,11 @@ class PlaybackService : MediaSessionService() {
         PlaybackEngineBridge.onPlayerAttached?.invoke(player)
 
         (application as? SamsungMusicApplication)?.let { app ->
-            runCatching {
-                app.container.playerController.bindBridgeCallbacks()
-                app.container.playerController.restorePersistedPlaybackIfIdle(prepareLocalOnPlayer = player)
+            if (app.isContainerReady) {
+                runCatching {
+                    app.container.playerController.bindBridgeCallbacks()
+                    app.container.playerController.restorePersistedPlaybackIfIdle(prepareLocalOnPlayer = player)
+                }
             }
         }
     }
@@ -918,6 +939,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         PlaybackEngineBridge.onServiceStopping?.invoke()
         PlaybackEngineBridge.directMultichannelMonitor?.onCapabilitiesChanged = null
         PlaybackEngineBridge.onLikeStateChanged = null
@@ -927,6 +949,8 @@ class PlaybackService : MediaSessionService() {
         PlaybackEngineBridge.exoPlayer?.removeListener(playerListener)
         PlaybackEngineBridge.exoPlayer = null
         trackSelector = null
+        coilBitmapLoader?.shutdown()
+        coilBitmapLoader = null
         mediaSession?.run {
             player.release()
             release()

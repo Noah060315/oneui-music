@@ -21,6 +21,8 @@ import com.noah060315.oneuimusic.R
 import com.noah060315.oneuimusic.data.model.RepeatMode
 import com.noah060315.oneuimusic.player.PlayerUiState
 import com.noah060315.oneuimusic.ui.components.ArtworkCache
+import android.util.Log
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,7 +39,10 @@ object MusicWidgetUpdater {
     const val ACTION_PLAY_QUEUE_INDEX = "com.noah060315.oneuimusic.widget.ACTION_PLAY_QUEUE_INDEX"
     const val EXTRA_QUEUE_INDEX = "com.noah060315.oneuimusic.widget.EXTRA_QUEUE_INDEX"
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val widgetExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.e("MusicWidgetUpdater", "Unhandled widget update exception", throwable)
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + widgetExceptionHandler)
     private var updateJob: Job? = null
 
     @Volatile
@@ -48,7 +53,7 @@ object MusicWidgetUpdater {
 
     fun requestUpdate(context: Context, state: PlayerUiState) {
         val appContext = context.applicationContext
-        val manager = AppWidgetManager.getInstance(appContext)
+        val manager = AppWidgetManager.getInstance(appContext) ?: return
         val playerIds = manager.getAppWidgetIds(ComponentName(appContext, PlayerWidgetProvider::class.java))
         val queueIds = manager.getAppWidgetIds(ComponentName(appContext, PlayerQueueWidgetProvider::class.java))
         if (playerIds.isEmpty() && queueIds.isEmpty()) return
@@ -151,10 +156,10 @@ object MusicWidgetUpdater {
         val views = RemoteViews(context.packageName, layoutId)
 
         val bgW = ((options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH)?.takeIf { it > 0 } ?: 320) * density)
-            .roundToInt().coerceIn(280, 960)
+            .roundToInt().coerceIn(280, 720)
         val defaultH = if (isQueueWidget) 156 else 74
         val bgH = ((options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT)?.takeIf { it > 0 } ?: defaultH) * density)
-            .roundToInt().coerceIn(96, 540)
+            .roundToInt().coerceIn(96, 360)
         val bgCornerPx = 26f * density
 
         val wallpaperBitmap = if (config.blendWallpaper) loadWallpaperBitmap(context) else null

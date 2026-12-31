@@ -1000,5 +1000,5 @@ private fun coverBackdropColors(seed: String): Pair<Color, Color> {
         Color(0xFF473170) to Color(0xFF171226),
         Color(0xFF6D3922) to Color(0xFF24130D),
     )
-    return pairs[abs(seed.hashCode()) % pairs.size]
+    return pairs[(seed.hashCode() and Int.MAX_VALUE) % pairs.size]
 }

@@ -80,9 +80,12 @@ fun WebViewLoginScreen(
     DisposableEffect(Unit) {
         onDispose {
             webViewRef?.let { view ->
-                view.stopLoading()
-                view.webChromeClient = null
-                view.destroy()
+                runCatching {
+                    view.stopLoading()
+                    view.webChromeClient = null
+                    (view.parent as? ViewGroup)?.removeView(view)
+                    view.destroy()
+                }
             }
             webViewRef = null
         }
@@ -199,67 +202,76 @@ fun WebViewLoginScreen(
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { context ->
-                    WebView(context).apply {
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                        )
-                        val cookieManager = CookieManager.getInstance()
-                        cookieManager.setAcceptCookie(true)
-                        cookieManager.setAcceptThirdPartyCookies(this, true)
+                    runCatching {
+                        WebView(context).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                            )
+                            val cookieManager = CookieManager.getInstance()
+                            cookieManager.setAcceptCookie(true)
+                            cookieManager.setAcceptThirdPartyCookies(this, true)
 
-                        settings.apply {
-                            javaScriptEnabled = true
-                            domStorageEnabled = true
-                            allowFileAccess = false
-                            allowContentAccess = false
-                            setSupportMultipleWindows(false)
-                            javaScriptCanOpenWindowsAutomatically = false
-                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                            cacheMode = WebSettings.LOAD_DEFAULT
-                            useWideViewPort = true
-                            loadWithOverviewMode = true
-                        }
-
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                loadProgress = newProgress
-                            }
-                        }
-
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?,
-                            ): Boolean {
-                                val uri = request?.url ?: return true
-                                return !AuthValidation.isAllowedAuthUrl(uri.scheme, uri.host)
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                allowFileAccess = false
+                                allowContentAccess = false
+                                setSupportMultipleWindows(false)
+                                javaScriptCanOpenWindowsAutomatically = false
+                                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                cacheMode = WebSettings.LOAD_DEFAULT
+                                useWideViewPort = true
+                                loadWithOverviewMode = true
                             }
 
-                            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                super.onPageStarted(view, url, favicon)
-                            }
-
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                super.onPageFinished(view, url)
-                                if (url != null && !captureCompleted) {
-                                    maybeCaptureSession(
-                                        view = view,
-                                        url = url,
-                                        onStart = { isCompleting = true },
-                                        onCaptured = { cookie, visitorData, dataSyncId, authUser ->
-                                            if (!captureCompleted) {
-                                                captureCompleted = true
-                                                onSignedIn(cookie, visitorData, dataSyncId, authUser)
-                                            }
-                                        },
-                                    )
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                    loadProgress = newProgress
                                 }
                             }
-                        }
 
-                        webViewRef = this
-                        loadUrl(GOOGLE_SIGN_IN_URL)
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                ): Boolean {
+                                    val uri = request?.url ?: return true
+                                    return !AuthValidation.isAllowedAuthUrl(uri.scheme, uri.host)
+                                }
+
+                                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                    super.onPageStarted(view, url, favicon)
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    if (url != null && !captureCompleted) {
+                                        maybeCaptureSession(
+                                            view = view,
+                                            url = url,
+                                            onStart = { isCompleting = true },
+                                            onCaptured = { cookie, visitorData, dataSyncId, authUser ->
+                                                if (!captureCompleted) {
+                                                    captureCompleted = true
+                                                    onSignedIn(cookie, visitorData, dataSyncId, authUser)
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+
+                            webViewRef = this
+                            loadUrl(GOOGLE_SIGN_IN_URL)
+                        }
+                    }.getOrElse {
+                        android.widget.TextView(context).apply {
+                            text = "Sign-in browser is currently unavailable on this device. Please update Android System WebView and try again."
+                            setTextColor(android.graphics.Color.WHITE)
+                            textSize = 14f
+                            setPadding(48, 48, 48, 48)
+                        }
                     }
                 },
             )

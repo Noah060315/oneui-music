@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -378,17 +378,17 @@ fun ArtistScreen(
                     }
 
                     // 3. Albums / Singles / Similar Artists carousels
-                    items(
+                    itemsIndexed(
                         items = data.sections,
-                        key = { "artist_section_${it.title}" },
-                    ) { section ->
+                        key = { idx, section -> "artist_section_${idx}_${section.title}" },
+                    ) { _, section ->
                         Spacer(modifier = Modifier.height(16.dp))
                         OneUiSectionHeader(title = section.title)
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = OneUiSpacing.ScreenHorizontal),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            items(section.items, key = { it.id }) { card ->
+                            itemsIndexed(section.items, key = { idx, card -> "${idx}_${card.id}" }) { _, card ->
                                 Column(
                                     modifier = Modifier
                                         .width(142.dp)

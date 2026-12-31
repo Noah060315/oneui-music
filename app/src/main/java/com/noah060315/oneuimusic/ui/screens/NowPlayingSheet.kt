@@ -269,7 +269,7 @@ fun NowPlayingSheet(
                 ) {
                     itemsIndexed(
                         items = localTrackOptions,
-                        key = { _, item -> item.mediaStoreId },
+                        key = { idx, item -> "${idx}_${item.mediaStoreId}" },
                     ) { idx, local ->
                         Column(
                             modifier = Modifier

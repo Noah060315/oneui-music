@@ -23,6 +23,8 @@ import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import com.noah060315.oneuimusic.data.model.Track
 import com.noah060315.oneuimusic.ui.theme.OneUiShapes
+import android.util.Log
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -36,7 +38,10 @@ import java.util.Collections
 object ArtworkCache {
     private const val MAX_ENQUEUED_KEYS = 512
     private val enqueuedKeys = Collections.synchronizedSet(LinkedHashSet<String>())
-    private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val prefetchExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.e("ArtworkCache", "Unhandled artwork prefetch exception", throwable)
+    }
+    private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + prefetchExceptionHandler)
 
     fun cacheKey(url: String, tier: ArtworkTier = ArtworkTier.LARGE): String =
         ArtworkUrlOptimizer.cacheKey(url, tier)

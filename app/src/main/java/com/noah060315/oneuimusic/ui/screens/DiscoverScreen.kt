@@ -453,5 +453,5 @@ private fun moodPaletteColor(title: String): Color {
         Color(0xFF28609A),
         Color(0xFFB55D28),
     )
-    return palette[kotlin.math.abs(title.hashCode()) % palette.size]
+    return palette[(title.hashCode() and Int.MAX_VALUE) % palette.size]
 }

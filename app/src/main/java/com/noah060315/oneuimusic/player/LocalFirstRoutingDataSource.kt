@@ -9,6 +9,8 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.TransferListener
 import com.noah060315.oneuimusic.data.local.LocalResolverDao
+import android.util.Log
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,7 +32,7 @@ class LocalFirstRoutingDataSource(
     private val localResolverDao: LocalResolverDao?,
     private val localUriResolver: ((DataSpec) -> String?)? = null,
     private val onLocalFallbackToStream: ((staleUri: String, cause: Throwable) -> Unit)? = null,
-    private val cleanupScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val cleanupScope: CoroutineScope = sharedCleanupScope,
 ) : DataSource {
 
     private val localDataSource: DataSource = BufferedLocalDataSource(
@@ -156,6 +158,10 @@ class LocalFirstRoutingDataSource(
 
     companion object {
         const val LOCAL_READ_BUFFER_BYTES = 65_536
+        private val cleanupExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+            Log.e("LocalFirstRoutingDS", "Unhandled local cleanup coroutine exception", throwable)
+        }
+        private val sharedCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + cleanupExceptionHandler)
     }
 }
 

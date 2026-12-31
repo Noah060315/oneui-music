@@ -76,6 +76,7 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -135,7 +136,10 @@ class InnerTubeMusicRepository(context: Context) {
         encodeDefaults = true
     }
     private val sessionStore = AccountSessionStore(appContext)
-    private val repositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val repositoryExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.e("InnerTubeMusicRepo", "Unhandled repository coroutine exception", throwable)
+    }
+    private val repositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + repositoryExceptionHandler)
 
     private val logger = InnerTubeLogger { event ->
         when (event.level) {

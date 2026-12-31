@@ -11,13 +11,11 @@ import com.noah060315.oneuimusic.player.PlayerUiState
 
 abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
 
-    private fun currentState(context: Context): PlayerUiState =
-        (context.applicationContext as? SamsungMusicApplication)
-            ?.container
-            ?.playerController
-            ?.state
-            ?.value
-            ?: PlayerUiState()
+    private fun currentState(context: Context): PlayerUiState {
+        val app = context.applicationContext as? SamsungMusicApplication ?: return PlayerUiState()
+        if (!app.isContainerReady) return PlayerUiState()
+        return runCatching { app.container.playerController.state.value }.getOrElse { PlayerUiState() }
+    }
 
     override fun onUpdate(
         context: Context,
@@ -44,6 +42,7 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
         super.onReceive(context, intent)
         val action = intent.action ?: return
         val app = context.applicationContext as? SamsungMusicApplication ?: return
+        if (!app.isContainerReady) return
         val controller = runCatching { app.container.playerController }.getOrNull() ?: return
 
         when (action) {

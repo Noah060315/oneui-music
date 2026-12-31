@@ -567,9 +567,9 @@ fun MainScreen(
 
                     val sheetLeft = lerp(collapsedLeft, 0.dp, p)
                     val sheetTop = lerp(collapsedTop, 0.dp, p)
-                    val sheetWidth = lerp(collapsedWidth, maxWidth, p)
-                    val sheetHeight = lerp(MiniPlayerMetrics.Height, maxHeight, p)
-                    val sheetCorner = lerp(MiniPlayerMetrics.CornerRadius, 0.dp, p)
+                    val sheetWidth = lerp(collapsedWidth, maxWidth, p).coerceAtLeast(1.dp)
+                    val sheetHeight = lerp(MiniPlayerMetrics.Height, maxHeight, p).coerceAtLeast(1.dp)
+                    val sheetCorner = lerp(MiniPlayerMetrics.CornerRadius, 0.dp, p).coerceAtLeast(0.dp)
                     val sheetShape = RoundedCornerShape(sheetCorner)
                     val blurRadius = lerp(36.dp, 76.dp, p)
                     val scrimAlpha = 0.28f + (0.48f - 0.28f) * p
@@ -798,7 +798,7 @@ fun MainScreen(
                             bottom = fallbackMiniTopPx + fallbackMiniSizePx,
                         )
 
-                        val fallbackArtDp = minOf(maxWidth - 64.dp, NowPlayingMetrics.ArtworkSize)
+                        val fallbackArtDp = minOf(maxWidth - 64.dp, NowPlayingMetrics.ArtworkSize).coerceAtLeast(1.dp)
                         val fallbackArtSizePx = with(density) { fallbackArtDp.toPx() }
                         val fallbackArtLeftPx = (maxWidthPx - fallbackArtSizePx) / 2f
                         // Top bar + balanced top flex space + centering inside artwork slot
@@ -819,9 +819,9 @@ fun MainScreen(
                         val morphedTop = startRect.top + (endRect.top - startRect.top) * p
                         val morphedWidth = startRect.width + (endRect.width - startRect.width) * p
                         val morphedHeight = startRect.height + (endRect.height - startRect.height) * p
-                        val morphedWidthDp = with(density) { morphedWidth.toDp() }
-                        val morphedHeightDp = with(density) { morphedHeight.toDp() }
-                        val morphedCorner = lerp(MiniPlayerMetrics.ThumbnailCorner, NowPlayingMetrics.ArtworkCorner, p)
+                        val morphedWidthDp = with(density) { morphedWidth.toDp() }.coerceAtLeast(1.dp)
+                        val morphedHeightDp = with(density) { morphedHeight.toDp() }.coerceAtLeast(1.dp)
+                        val morphedCorner = lerp(MiniPlayerMetrics.ThumbnailCorner, NowPlayingMetrics.ArtworkCorner, p).coerceAtLeast(0.dp)
                         val targetPlayScale = if (playerState.isPlaying) 1f else NowPlayingMetrics.PausedArtworkScale
                         val morphedScale = 1f + (targetPlayScale - 1f) * p
 

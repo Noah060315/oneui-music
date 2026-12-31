@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.noah060315.oneuimusic.data.local.LocalTrackMatcher
@@ -16,10 +17,12 @@ import com.noah060315.oneuimusic.player.AudioEffectsConfig
 import com.noah060315.oneuimusic.ui.components.SamsungBlurConfig
 import com.noah060315.oneuimusic.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.IOException
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "oneui_music_prefs")
 
@@ -66,7 +69,15 @@ class UserPreferencesRepository(private val context: Context) {
         val SYNC_LOCAL_PLAYS_TO_YOUTUBE = booleanPreferencesKey("sync_local_plays_to_youtube")
     }
 
-    val preferences: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
+    private val safePreferencesData: Flow<Preferences> = context.dataStore.data.catch { err ->
+        if (err is IOException) {
+            emit(emptyPreferences())
+        } else {
+            throw err
+        }
+    }
+
+    val preferences: Flow<UserPreferences> = safePreferencesData.map { prefs ->
         val theme = prefs[Keys.THEME_MODE]?.let { name ->
             runCatching { ThemeMode.valueOf(name) }.getOrNull()
         } ?: ThemeMode.DARK
@@ -257,7 +268,7 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     suspend fun loadPlaybackState(): com.noah060315.oneuimusic.data.model.PersistedPlaybackState? {
-        val raw = context.dataStore.data.map { it[Keys.PLAYBACK_STATE] }.first() ?: return null
+        val raw = safePreferencesData.map { it[Keys.PLAYBACK_STATE] }.first() ?: return null
         return runCatching {
             json.decodeFromString<com.noah060315.oneuimusic.data.model.PersistedPlaybackState>(raw)
         }.getOrNull()

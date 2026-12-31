@@ -39,7 +39,7 @@ class SabrDataSource(
     }
 
     private val queue = LinkedBlockingQueue<QueueEntry>(MAX_QUEUED_CHUNKS)
-    private val streamScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var streamScope: CoroutineScope? = null
     private val fatalError = AtomicReference<Throwable?>(null)
     private var collectorJob: Job? = null
     private var currentBuffer: ByteArray? = null
@@ -67,7 +67,12 @@ class SabrDataSource(
         fatalError.set(null)
         queue.clear()
 
-        collectorJob = streamScope.launch {
+        collectorJob?.cancel()
+        streamScope?.cancel()
+        val openScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        streamScope = openScope
+
+        collectorJob = openScope.launch {
             try {
                 sabrStream.audio(
                     startMs = startMs,
@@ -166,7 +171,8 @@ class SabrDataSource(
         if (wasOpened) {
             transferEnded()
         }
-        streamScope.cancel()
+        streamScope?.cancel()
+        streamScope = null
     }
 
     class Factory(

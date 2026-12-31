@@ -219,7 +219,7 @@ fun fallbackCoverFluidPalette(seed: String): CoverFluidPalette {
         CoverFluidPalette(Color(0xFF28C8A0), Color(0xFF256E9E), Color(0xFF92F2D6)),
         CoverFluidPalette(Color(0xFFE89238), Color(0xFFB54E3E), Color(0xFFFFD88A)),
     )
-    return palettes[abs(seed.hashCode()) % palettes.size]
+    return palettes[(seed.hashCode() and Int.MAX_VALUE) % palettes.size]
 }
 
 @Composable
@@ -258,16 +258,34 @@ fun rememberCoverFluidColors(
                     .build()
                 val result = loader.execute(request) as? SuccessResult ?: return@runCatching null
                 val rawBitmap = (result.image as? BitmapImage)?.bitmap ?: return@runCatching null
-                val softwareBitmap = if (rawBitmap.config == Bitmap.Config.HARDWARE) {
+                if (rawBitmap.isRecycled) return@runCatching null
+                val copiedFromHardware = rawBitmap.config == Bitmap.Config.HARDWARE
+                val softwareBitmap = if (copiedFromHardware) {
                     rawBitmap.copy(Bitmap.Config.ARGB_8888, false)
                 } else {
                     rawBitmap
                 } ?: return@runCatching null
-                val w = softwareBitmap.width.coerceAtLeast(1)
-                val h = softwareBitmap.height.coerceAtLeast(1)
-                val pixels = IntArray(w * h)
-                softwareBitmap.getPixels(pixels, 0, w, 0, 0, w, h)
-                extractThreeCoverColors(pixels, fallbackSeed)
+                var scaledBitmap: Bitmap? = null
+                try {
+                    val sampleBitmap = if (softwareBitmap.width > 48 || softwareBitmap.height > 48) {
+                        val maxDim = maxOf(softwareBitmap.width, softwareBitmap.height).coerceAtLeast(1)
+                        val targetW = (softwareBitmap.width * 48 / maxDim).coerceAtLeast(1)
+                        val targetH = (softwareBitmap.height * 48 / maxDim).coerceAtLeast(1)
+                        Bitmap.createScaledBitmap(softwareBitmap, targetW, targetH, true).also { scaledBitmap = it }
+                    } else {
+                        softwareBitmap
+                    }
+                    val w = sampleBitmap.width.coerceAtLeast(1)
+                    val h = sampleBitmap.height.coerceAtLeast(1)
+                    val pixels = IntArray(w * h)
+                    sampleBitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+                    extractThreeCoverColors(pixels, fallbackSeed)
+                } finally {
+                    scaledBitmap?.let { if (it !== softwareBitmap && !it.isRecycled) it.recycle() }
+                    if (copiedFromHardware && !softwareBitmap.isRecycled) {
+                        softwareBitmap.recycle()
+                    }
+                }
             }.getOrNull()
         }
         if (extracted != null) {
