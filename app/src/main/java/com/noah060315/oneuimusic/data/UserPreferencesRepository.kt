@@ -31,9 +31,12 @@ data class UserPreferences(
     val audioQuality: PreferredAudioQuality = PreferredAudioQuality.HIGH,
     val songVersionsOnly: Boolean = false,
     val autoplayEnabled: Boolean = true,
+    val backgroundPlaybackEnabled: Boolean = true,
+    val lockScreenPlayerEnabled: Boolean = true,
     val audioEffectsConfig: AudioEffectsConfig = AudioEffectsConfig(),
     val homeRowOrderMode: HomeRowOrderMode = HomeRowOrderMode.AUTOMATIC,
     val homeRowOrder: List<String> = emptyList(),
+    val hiddenHomeRows: Set<String> = emptySet(),
     val blurConfig: SamsungBlurConfig = SamsungBlurConfig(),
     val likedTracks: List<Track> = emptyList(),
     val dislikedTrackIds: Set<String> = emptySet(),
@@ -54,9 +57,12 @@ class UserPreferencesRepository(private val context: Context) {
         val AUDIO_QUALITY = stringPreferencesKey("audio_quality")
         val SONG_VERSIONS_ONLY = booleanPreferencesKey("song_versions_only")
         val AUTOPLAY_ENABLED = booleanPreferencesKey("autoplay_enabled")
+        val BACKGROUND_PLAYBACK_ENABLED = booleanPreferencesKey("background_playback_enabled")
+        val LOCK_SCREEN_PLAYER_ENABLED = booleanPreferencesKey("lock_screen_player_enabled")
         val AUDIO_EFFECTS_CONFIG = stringPreferencesKey("audio_effects_config")
         val HOME_ROW_ORDER_MODE = stringPreferencesKey("home_row_order_mode")
         val HOME_ROW_ORDER = stringPreferencesKey("home_row_order")
+        val HIDDEN_HOME_ROWS = stringPreferencesKey("hidden_home_rows")
         val BLUR_CONFIG = stringPreferencesKey("blur_config")
         val LIKED_TRACKS = stringPreferencesKey("liked_tracks")
         val DISLIKED_TRACK_IDS = stringPreferencesKey("disliked_track_ids")
@@ -88,6 +94,8 @@ class UserPreferencesRepository(private val context: Context) {
 
         val songVersionsOnly = prefs[Keys.SONG_VERSIONS_ONLY] ?: false
         val autoplayEnabled = prefs[Keys.AUTOPLAY_ENABLED] ?: true
+        val backgroundPlaybackEnabled = prefs[Keys.BACKGROUND_PLAYBACK_ENABLED] ?: true
+        val lockScreenPlayerEnabled = prefs[Keys.LOCK_SCREEN_PLAYER_ENABLED] ?: true
 
         val audioEffectsConfig = prefs[Keys.AUDIO_EFFECTS_CONFIG]?.let { raw ->
             runCatching { json.decodeFromString<AudioEffectsConfig>(raw) }.getOrNull()
@@ -99,6 +107,10 @@ class UserPreferencesRepository(private val context: Context) {
 
         val rowOrder = prefs[Keys.HOME_ROW_ORDER]?.let { raw ->
             runCatching { json.decodeFromString<List<String>>(raw) }.getOrNull()
+        }.orEmpty()
+
+        val hiddenHomeRows = prefs[Keys.HIDDEN_HOME_ROWS]?.let { raw ->
+            runCatching { json.decodeFromString<List<String>>(raw).toSet() }.getOrNull()
         }.orEmpty()
 
         val blurConfig = prefs[Keys.BLUR_CONFIG]?.let { raw ->
@@ -137,9 +149,12 @@ class UserPreferencesRepository(private val context: Context) {
             audioQuality = quality,
             songVersionsOnly = songVersionsOnly,
             autoplayEnabled = autoplayEnabled,
+            backgroundPlaybackEnabled = backgroundPlaybackEnabled,
+            lockScreenPlayerEnabled = lockScreenPlayerEnabled,
             audioEffectsConfig = audioEffectsConfig,
             homeRowOrderMode = rowOrderMode,
             homeRowOrder = rowOrder,
+            hiddenHomeRows = hiddenHomeRows,
             blurConfig = blurConfig,
             likedTracks = liked,
             dislikedTrackIds = dislikedIds,
@@ -168,6 +183,14 @@ class UserPreferencesRepository(private val context: Context) {
         context.dataStore.edit { it[Keys.AUTOPLAY_ENABLED] = enabled }
     }
 
+    suspend fun setBackgroundPlaybackEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.BACKGROUND_PLAYBACK_ENABLED] = enabled }
+    }
+
+    suspend fun setLockScreenPlayerEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.LOCK_SCREEN_PLAYER_ENABLED] = enabled }
+    }
+
     suspend fun setAudioEffectsConfig(config: AudioEffectsConfig) {
         context.dataStore.edit { it[Keys.AUDIO_EFFECTS_CONFIG] = json.encodeToString(config) }
     }
@@ -178,6 +201,10 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setHomeRowOrder(order: List<String>) {
         context.dataStore.edit { it[Keys.HOME_ROW_ORDER] = json.encodeToString(order.distinct()) }
+    }
+
+    suspend fun setHiddenHomeRows(hiddenKeys: Set<String>) {
+        context.dataStore.edit { it[Keys.HIDDEN_HOME_ROWS] = json.encodeToString(hiddenKeys.sorted()) }
     }
 
     suspend fun setBlurConfig(config: SamsungBlurConfig) {

@@ -1,5 +1,12 @@
 package com.noah060315.oneuimusic.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -20,12 +27,22 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -47,46 +64,78 @@ import com.noah060315.oneuimusic.ui.theme.OneUiTheme
 fun HomeRowOrderSheet(
     mode: HomeRowOrderMode,
     rows: List<HomeRowDescriptor>,
+    hiddenRowKeys: Set<String> = emptySet(),
     onSelectMode: (HomeRowOrderMode) -> Unit,
     onMoveRow: (String, Int) -> Unit,
+    onToggleRowVisibility: (String) -> Unit = {},
     onResetOrder: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = OneUiTheme.colors
+    val visibleState = remember { MutableTransitionState(false) }
+    val scope = rememberCoroutineScope()
+    var dismissing by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        visibleState.targetState = true
+    }
+    val animatedDismiss: () -> Unit = {
+        if (!dismissing) {
+            dismissing = true
+            visibleState.targetState = false
+            scope.launch {
+                delay(200L)
+                onDismiss()
+            }
+        }
+    }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = animatedDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false,
         ),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.52f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss,
-                ),
-            contentAlignment = Alignment.BottomCenter,
+        AnimatedVisibility(
+            visibleState = visibleState,
+            enter = fadeIn(tween(200, easing = OneUiMotion.StandardEasing)),
+            exit = fadeOut(tween(180, easing = OneUiMotion.StandardEasing)),
         ) {
-            Column(
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 10.dp, vertical = 10.dp)
-                    .clip(OneUiShapes.Dialog)
-                    .background(colors.surface)
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.52f))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        onClick = {},
-                    )
-                    .padding(horizontal = 20.dp)
-                    .padding(top = 10.dp, bottom = 22.dp),
+                        onClick = animatedDismiss,
+                    ),
+                contentAlignment = Alignment.BottomCenter,
             ) {
+                AnimatedVisibility(
+                    visibleState = visibleState,
+                    enter = slideInVertically(
+                        tween(280, easing = OneUiMotion.StandardEasing),
+                    ) { it } + fadeIn(tween(200, easing = OneUiMotion.StandardEasing)),
+                    exit = slideOutVertically(
+                        tween(210, easing = OneUiMotion.StandardEasing),
+                    ) { it } + fadeOut(tween(180, easing = OneUiMotion.StandardEasing)),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 10.dp, vertical = 10.dp)
+                            .clip(OneUiShapes.Dialog)
+                            .background(colors.surface)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {},
+                            )
+                            .padding(horizontal = 16.dp)
+                            .padding(top = 10.dp, bottom = 22.dp),
+                    ) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterHorizontally)
@@ -112,18 +161,18 @@ fun HomeRowOrderSheet(
                         Spacer(modifier = Modifier.height(2.dp))
                         OneUiText(
                             text = if (mode == HomeRowOrderMode.AUTOMATIC) {
-                                "Quick picks first, then Listen again, Radios, mixes & more."
+                                "Toggle switches to show or hide Home rows."
                             } else {
-                                "Use the arrows to choose which rows come first and last."
+                                "Reorder with arrows or toggle switches to show or hide rows."
                             },
                             color = colors.onSurfaceLowest,
                             fontSize = 12.5.sp,
                         )
                     }
-                    if (mode == HomeRowOrderMode.MANUAL) {
+                    if (mode == HomeRowOrderMode.MANUAL || hiddenRowKeys.isNotEmpty()) {
                         Row(
                             modifier = Modifier
-                                .height(40.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("row_order_reset_button")
                                 .oneUiRecoilClickable(
                                     scaleDown = OneUiMotion.RecoilButtonScale,
@@ -135,7 +184,7 @@ fun HomeRowOrderSheet(
                         ) {
                             OneUiIcon(
                                 resId = R.drawable.ic_oui_restart,
-                                contentDescription = "Reset order",
+                                contentDescription = "Reset layout",
                                 tint = colors.primaryHigh,
                                 modifier = Modifier.size(18.dp),
                             )
@@ -176,40 +225,45 @@ fun HomeRowOrderSheet(
                     itemsIndexed(rows, key = { idx, row -> "${idx}_${row.key}" }) { index, row ->
                         val canMoveUp = index > 0
                         val canMoveDown = index < rows.lastIndex
+                        val isHidden = row.key in hiddenRowKeys
+                        val contentAlpha = if (isHidden) 0.45f else 1f
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(colors.surfaceContainer, OneUiShapes.RowThumb)
-                                .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(28.dp)
+                                    .size(26.dp)
+                                    .alpha(contentAlpha)
                                     .background(colors.surfacePill, CircleShape),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 OneUiText(
                                     text = "${index + 1}",
                                     color = colors.primaryHigh,
-                                    fontSize = 12.5.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                 )
                             }
-                            Spacer(modifier = Modifier.width(12.dp))
+                            Spacer(modifier = Modifier.width(10.dp))
                             OneUiText(
                                 text = row.title,
                                 color = colors.onSurfaceHighest,
-                                fontSize = 15.sp,
+                                fontSize = 14.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .alpha(contentAlpha),
                             )
                             if (mode == HomeRowOrderMode.MANUAL) {
                                 Box(
                                     modifier = Modifier
-                                        .size(44.dp)
+                                        .size(48.dp)
                                         .testTag("row_move_up_${row.key}")
                                         .oneUiRecoilClickable(
                                             scaleDown = OneUiMotion.RecoilButtonScale,
@@ -228,7 +282,7 @@ fun HomeRowOrderSheet(
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .size(44.dp)
+                                        .size(48.dp)
                                         .testTag("row_move_down_${row.key}")
                                         .oneUiRecoilClickable(
                                             scaleDown = OneUiMotion.RecoilButtonScale,
@@ -245,11 +299,29 @@ fun HomeRowOrderSheet(
                                         modifier = Modifier.size(20.dp),
                                     )
                                 }
-                            } else {
-                                Spacer(modifier = Modifier.height(48.dp))
+                            }
+                            Box(
+                                modifier = Modifier.size(width = 52.dp, height = 48.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                OneUiSwitch(
+                                    checked = !isHidden,
+                                    onCheckedChange = { onToggleRowVisibility(row.key) },
+                                    modifier = Modifier
+                                        .testTag("row_visibility_toggle_${row.key}")
+                                        .semantics {
+                                            contentDescription = if (isHidden) {
+                                                "Show ${row.title}"
+                                            } else {
+                                                "Hide ${row.title}"
+                                            }
+                                        },
+                                )
                             }
                         }
                     }
+                }
+            }
                 }
             }
         }

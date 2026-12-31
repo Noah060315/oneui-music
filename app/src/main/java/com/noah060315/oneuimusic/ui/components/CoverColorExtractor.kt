@@ -132,9 +132,9 @@ fun extractThreeCoverColors(pixels: IntArray, fallbackSeed: String): CoverFluidP
 
     if (ranked.isEmpty()) {
         val avgV = if (neutralCount > 0) (neutralValueSum / neutralCount) else 0.56f
-        val base = hsvToColor(215f, 0.14f, avgV.coerceIn(0.36f, 0.64f))
-        val mid = hsvToColor(32f, 0.12f, (avgV + 0.14f).coerceIn(0.48f, 0.76f))
-        val hi = hsvToColor(210f, 0.08f, (avgV + 0.28f).coerceIn(0.72f, 0.92f))
+        val base = hsvToColor(0f, 0.03f, avgV.coerceIn(0.36f, 0.64f))
+        val mid = hsvToColor(32f, 0.03f, (avgV + 0.14f).coerceIn(0.48f, 0.76f))
+        val hi = hsvToColor(0f, 0.0f, (avgV + 0.28f).coerceIn(0.72f, 0.92f))
         return CoverFluidPalette(primary = base, secondary = mid, highlight = hi)
     }
 
@@ -146,43 +146,38 @@ fun extractThreeCoverColors(pixels: IntArray, fallbackSeed: String): CoverFluidP
     val primaryBucket = ranked.first()
     val primary = hsvToColor(
         hue = primaryBucket.hue,
-        sat = (primaryBucket.sat * 1.28f).coerceIn(0.62f, 0.96f),
-        value = (primaryBucket.value * 1.15f).coerceIn(0.62f, 0.94f),
+        sat = (primaryBucket.sat * 1.24f).coerceIn(0.60f, 0.94f),
+        value = (primaryBucket.value * 1.14f).coerceIn(0.64f, 0.92f),
     )
 
-    val secondaryBucket = ranked.firstOrNull { circularHueDist(it.hue, primaryBucket.hue) >= 32f }
+    // Require meaningful presence (>= 14% of primary weight) so stray logos or sky slivers
+    // cannot inject a mismatching hue (e.g. blue into a red-and-yellow cover).
+    val minSecondaryWeight = primaryBucket.weight * 0.14f
+    val secondaryBucket = ranked.firstOrNull {
+        it.weight >= minSecondaryWeight &&
+            circularHueDist(it.hue, primaryBucket.hue) >= 28f
+    }
     val secondary = if (secondaryBucket != null) {
         hsvToColor(
             hue = secondaryBucket.hue,
-            sat = (secondaryBucket.sat * 1.24f).coerceIn(0.56f, 0.94f),
-            value = (secondaryBucket.value * 1.12f).coerceIn(0.56f, 0.90f),
+            sat = (secondaryBucket.sat * 1.22f).coerceIn(0.58f, 0.92f),
+            value = (secondaryBucket.value * 1.14f).coerceIn(0.64f, 0.92f),
         )
     } else {
         hsvToColor(
-            hue = (primaryBucket.hue + 38f) % 360f,
-            sat = (primaryBucket.sat * 0.92f).coerceIn(0.54f, 0.90f),
-            value = (primaryBucket.value * 0.92f).coerceIn(0.50f, 0.82f),
+            hue = (primaryBucket.hue + 26f) % 360f,
+            sat = (primaryBucket.sat * 1.06f).coerceIn(0.56f, 0.90f),
+            value = (primaryBucket.value * 1.08f).coerceIn(0.62f, 0.90f),
         )
     }
 
-    val secondHue = secondaryBucket?.hue ?: ((primaryBucket.hue + 38f) % 360f)
-    val highlightBucket = ranked.firstOrNull {
-        circularHueDist(it.hue, primaryBucket.hue) >= 28f &&
-            circularHueDist(it.hue, secondHue) >= 28f
-    }
-    val highlight = if (highlightBucket != null) {
-        hsvToColor(
-            hue = highlightBucket.hue,
-            sat = (highlightBucket.sat * 1.15f).coerceIn(0.46f, 0.88f),
-            value = highlightBucket.value.coerceIn(0.78f, 0.98f),
-        )
-    } else {
-        hsvToColor(
-            hue = (primaryBucket.hue + 332f) % 360f,
-            sat = (primaryBucket.sat * 0.72f).coerceIn(0.38f, 0.76f),
-            value = 0.94f,
-        )
-    }
+    // Derive highlight strictly from primary + secondary so no third mismatching hue enters sheens.
+    val highlight = Color(
+        red = ((primary.red + secondary.red) * 0.5f * 0.78f + 0.22f).coerceIn(0f, 1f),
+        green = ((primary.green + secondary.green) * 0.5f * 0.78f + 0.22f).coerceIn(0f, 1f),
+        blue = ((primary.blue + secondary.blue) * 0.5f * 0.78f + 0.22f).coerceIn(0f, 1f),
+        alpha = 1f,
+    )
 
     return CoverFluidPalette(primary = primary, secondary = secondary, highlight = highlight)
 }

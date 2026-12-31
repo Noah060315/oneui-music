@@ -99,6 +99,7 @@ fun HomeScreen(
     songVersionsOnly: Boolean = false,
     homeRowOrderMode: HomeRowOrderMode = HomeRowOrderMode.AUTOMATIC,
     homeRowOrder: List<String> = emptyList(),
+    hiddenHomeRows: Set<String> = emptySet(),
     onSearchClick: () -> Unit,
     onOpenRowOrder: () -> Unit = {},
     onOpenOfflineLibrary: () -> Unit = {},
@@ -136,12 +137,15 @@ fun HomeScreen(
         }
         ArtworkCache.prefetch(context, urls)
     }
-    val orderedRows = remember(feed, homeRowOrderMode, homeRowOrder, songVersionsOnly) {
-        HomeRowOrganizer.orderedRows(
-            feed = feed,
-            mode = homeRowOrderMode,
-            manualOrder = homeRowOrder,
-            songVersionsOnly = songVersionsOnly,
+    val orderedRows = remember(feed, homeRowOrderMode, homeRowOrder, songVersionsOnly, hiddenHomeRows) {
+        HomeRowOrganizer.visibleRows(
+            rows = HomeRowOrganizer.orderedRows(
+                feed = feed,
+                mode = homeRowOrderMode,
+                manualOrder = homeRowOrder,
+                songVersionsOnly = songVersionsOnly,
+            ),
+            hiddenKeys = hiddenHomeRows,
         )
     }
     val quickPicksFiltered = remember(feed.quickPicks, songVersionsOnly) {
@@ -354,6 +358,53 @@ fun HomeScreen(
                 }
 
                 // Dynamic Home rows ordered either Automatically or Manually by the user
+                if (feed.hasContent && orderedRows.isEmpty() && hiddenHomeRows.isNotEmpty()) {
+                    item(key = "home_all_rows_hidden") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = OneUiSpacing.ScreenHorizontal, vertical = 28.dp)
+                                .clip(OneUiShapes.Dialog)
+                                .background(colors.surfaceContainer)
+                                .padding(horizontal = 24.dp, vertical = 28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            OneUiText(
+                                text = "All Home rows are hidden",
+                                color = colors.onSurfaceHighest,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            OneUiText(
+                                text = "Turn rows back on from Home row layout.",
+                                color = colors.onSurfaceLowest,
+                                fontSize = 13.5.sp,
+                            )
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Box(
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("home_manage_hidden_rows_button")
+                                    .oneUiRecoilClickable(
+                                        scaleDown = OneUiMotion.RecoilButtonScale,
+                                        shape = OneUiShapes.Pill,
+                                        onClick = onOpenRowOrder,
+                                    )
+                                    .background(colors.surfacePill, OneUiShapes.Pill)
+                                    .padding(horizontal = 22.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                OneUiText(
+                                    text = "Manage rows",
+                                    color = colors.primaryHigh,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                }
                 orderedRows.forEachIndexed { index, row ->
                 when (row.kind) {
                     HomeRowKind.QUICK_PICKS -> item(key = "row_${row.key}") {

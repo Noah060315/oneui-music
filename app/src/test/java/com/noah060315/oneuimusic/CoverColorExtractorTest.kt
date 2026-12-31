@@ -64,4 +64,20 @@ class CoverColorExtractorTest {
         val saturation = (maxChannel - minChannel) / maxChannel
         assertTrue("Expected vibrant saturation, got $saturation", saturation >= 0.58f)
     }
+
+    @Test
+    fun ignoresTinyStrayBlueOnRedAndYellowCover() {
+        val pixels = IntArray(200) { idx ->
+            when {
+                idx < 105 -> 0xFFD9382E.toInt() // red (52.5%)
+                idx < 194 -> 0xFFF2C94C.toInt() // yellow (44.5%)
+                else -> 0xFF1F6FEB.toInt() // tiny stray blue logo/sliver (3%)
+            }
+        }
+        val palette = extractThreeCoverColors(pixels, "Red Yellow Cover")
+        // Neither primary, secondary, nor derived highlight should be blue-dominant
+        assertTrue("Primary should not be blue", palette.primary.red > palette.primary.blue)
+        assertTrue("Secondary should not be blue", palette.secondary.red > palette.secondary.blue)
+        assertTrue("Highlight should not be blue", palette.highlight.red > palette.highlight.blue)
+    }
 }

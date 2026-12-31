@@ -1,25 +1,29 @@
 package com.noah060315.oneuimusic.player
 
+import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Build
+import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
+import androidx.core.app.NotificationManagerCompat
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.session.MediaController
-import androidx.media3.session.SessionToken
-import com.google.common.util.concurrent.ListenableFuture
 import com.metrolist.innertubex.extraction.PlayableStream
 import com.metrolist.innertubex.pages.PageContinuation
 import com.noah060315.oneuimusic.data.InnerTubeMusicRepository
+import android.net.Uri
 import com.noah060315.oneuimusic.data.LocalMusicRepository
 import com.noah060315.oneuimusic.data.PremiumAccountDetector
 import com.noah060315.oneuimusic.data.SongVersionFilter
+import java.io.File
 import com.noah060315.oneuimusic.data.UserPreferences
 import com.noah060315.oneuimusic.data.UserPreferencesRepository
 import com.noah060315.oneuimusic.data.local.LocalMatchOverrideEntity
@@ -95,7 +99,7 @@ data class PlayerUiState(
 
 /**
  * Coordinates metadata-driven local-first audio resolution, InnerTubeX stream extraction,
- * Media3 `MediaSessionService` + `MediaController` lifecycle, instant playlist playback,
+ * foreground [PlaybackService] lifecycle with platform MediaSession controls, instant playlist playback,
  * dynamic autoplay, lyrics with drift guard, telemetry reporting, and predictive artwork prefetching.
  */
 @OptIn(UnstableApi::class)
@@ -130,6 +134,8 @@ class MusicPlayerController(
 
     @Volatile
     private var latestPreferences: UserPreferences = UserPreferences()
+
+    fun latestPreferencesSnapshot(): UserPreferences = latestPreferences
     private var activePlayable: PlayableStream? = null
 
     @Volatile
@@ -153,8 +159,16 @@ class MusicPlayerController(
     private var preloadingVideoId: String? = null
     private var positionTickerJob: Job? = null
     private var lyricsJob: Job? = null
-    private var controllerFuture: ListenableFuture<MediaController>? = null
-    private var mediaController: MediaController? = null
+    private var isServiceBound: Boolean = false
+    private val serviceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            isServiceBound = true
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            isServiceBound = false
+        }
+    }
     private val songVersionCache = LinkedHashMap<String, Track>(32, 0.75f, true)
     private val persistenceMutex = Mutex()
 
@@ -163,6 +177,9 @@ class MusicPlayerController(
 
     @Volatile
     private var hasRestoredPlaybackState: Boolean = false
+
+    @Volatile
+    private var hasWarnedNotificationsDisabled: Boolean = false
 
     var onWidgetStateDirty: ((PlayerUiState) -> Unit)? = null
     var onNotice: ((String) -> Unit)? = null
@@ -174,6 +191,10 @@ class MusicPlayerController(
             preferencesRepository.preferences.collect { prefs ->
                 latestPreferences = prefs
                 localTelemetryReporter.updateSyncEnabled(prefs.syncLocalPlaysToYouTube)
+                PlaybackEngineBridge.updatePlaybackPolicy(
+                    backgroundEnabled = prefs.backgroundPlaybackEnabled,
+                    lockScreenEnabled = prefs.lockScreenPlayerEnabled,
+                )
                 _state.update { current ->
                     current.copy(
                         autoplayEnabled = prefs.autoplayEnabled,
@@ -331,6 +352,7 @@ class MusicPlayerController(
         }
         PlaybackEngineBridge.onSkipNextRequested = { skipNext() }
         PlaybackEngineBridge.onSkipPreviousRequested = { skipPrevious() }
+        PlaybackEngineBridge.onSeekToRequested = { posMs -> seekTo(posMs) }
         PlaybackEngineBridge.onResumeRequested = { togglePlayPause() }
         PlaybackEngineBridge.onToggleLikeRequested = { toggleLikeCurrentTrack() }
         PlaybackEngineBridge.onCyclePlaybackOrderRequested = { cyclePlaybackOrder() }
@@ -388,28 +410,39 @@ class MusicPlayerController(
     }
 
     private fun ensureServiceAndPlayer(): ExoPlayer? {
-        val existingFuture = controllerFuture
-        if (existingFuture != null && existingFuture.isDone && mediaController == null && PlaybackEngineBridge.exoPlayer == null) {
-            runCatching { MediaController.releaseFuture(existingFuture) }
-            controllerFuture = null
+        val serviceIntent = Intent(context, PlaybackService::class.java)
+        runCatching {
+            context.startService(serviceIntent)
         }
-        if (controllerFuture == null) {
-            val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-            val future = MediaController.Builder(context, token).buildAsync()
-            controllerFuture = future
-            future.addListener(
-                {
-                    val controller = runCatching { future.get() }.getOrNull()
-                    if (controller != null) {
-                        mediaController = controller
-                    } else if (controllerFuture === future) {
-                        controllerFuture = null
-                    }
-                },
-                androidx.core.content.ContextCompat.getMainExecutor(context),
-            )
+        if (!isServiceBound) {
+            runCatching {
+                isServiceBound = context.bindService(
+                    serviceIntent,
+                    serviceConnection,
+                    Context.BIND_AUTO_CREATE,
+                )
+            }
         }
         return PlaybackEngineBridge.exoPlayer
+    }
+
+    private fun checkNotificationsAvailableOnce() {
+        if (hasWarnedNotificationsDisabled) return
+        val enabled = runCatching { NotificationManagerCompat.from(context).areNotificationsEnabled() }
+            .getOrDefault(true)
+        val channelBlocked = if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                val nm = context.getSystemService(NotificationManager::class.java)
+                val channel = nm?.getNotificationChannel(PlaybackService.NOTIFICATION_CHANNEL_ID)
+                channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+        if (!enabled || channelBlocked) {
+            hasWarnedNotificationsDisabled = true
+            onNotice?.invoke("Turn on notifications in Settings to show playback controls")
+        }
     }
 
     private suspend fun awaitPlayer(): ExoPlayer? {
@@ -675,8 +708,10 @@ class MusicPlayerController(
 
         val generation = transitionTracker.beginTransition()
         PlaybackEngineBridge.lastKnownPositionMs = startPositionMs.coerceAtLeast(0L)
+        PlaybackEngineBridge.updateCurrentTrack(track)
         stopCurrentAudioImmediately()
         ensureServiceAndPlayer()
+        checkNotificationsAvailableOnce()
 
         excludedClientsForCurrent.clear()
         retryCountForCurrent = 0
@@ -1294,6 +1329,31 @@ class MusicPlayerController(
         }
     }
 
+    fun pauseIfPlaying() {
+        val current = _state.value
+        if (transitionTracker.isResolving || current.isBuffering) {
+            mediaCardJob?.cancel()
+            resolveJob?.cancel()
+            transitionTracker.beginTransition()
+            stopCurrentAudioImmediately()
+            _state.update { it.copy(isPlaying = false, isBuffering = false) }
+            notifyWidgetUpdated()
+            persistPlaybackState(force = true)
+            return
+        }
+        val player = PlaybackEngineBridge.exoPlayer ?: return
+        val pauseAction = {
+            if (player.isPlaying || player.playWhenReady) {
+                player.pause()
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            pauseAction()
+        } else {
+            scope.launch(Dispatchers.Main.immediate) { pauseAction() }
+        }
+    }
+
     fun skipNext() {
         val current = _state.value
         if (current.currentTrack == null || current.queue.isEmpty()) return
@@ -1695,7 +1755,16 @@ class MusicPlayerController(
             val persisted = preferencesRepository.loadPlaybackState() ?: return@launch
             val restored = PlaybackStateRestorer.resolveValidSnapshot(
                 persisted = persisted,
-                isLocalUriValid = { uri -> LocalMusicRepository.isMediaStoreUriValid(context, uri) },
+                isLocalUriValid = { uri ->
+                    if (uri.startsWith("file:", ignoreCase = true)) {
+                        runCatching {
+                            val path = Uri.parse(uri).path ?: return@runCatching false
+                            File(path).let { it.exists() && it.canRead() }
+                        }.getOrDefault(false)
+                    } else {
+                        LocalMusicRepository.isMediaStoreUriValid(context, uri)
+                    }
+                },
             )
             if (restored == null) {
                 persistenceMutex.withLock {
@@ -1745,7 +1814,7 @@ class MusicPlayerController(
                 )
             }
             ArtworkCache.prefetchQueueNeighbors(context, restored.queue, restored.currentIndex)
-            PlaybackEngineBridge.updateActiveTrack(true)
+            PlaybackEngineBridge.updateCurrentTrack(track)
             PlaybackEngineBridge.updatePlaybackOrder(restored.shuffleEnabled, restored.repeatMode)
             notifyWidgetUpdated()
             val player = prepareLocalOnPlayer ?: PlaybackEngineBridge.exoPlayer
@@ -1780,11 +1849,10 @@ class MusicPlayerController(
         preloadingVideoId = null
         positionTickerJob?.cancel()
         lyricsJob?.cancel()
-        mediaController = null
-        controllerFuture?.let { future ->
-            runCatching { MediaController.releaseFuture(future) }
+        if (isServiceBound) {
+            runCatching { context.unbindService(serviceConnection) }
+            isServiceBound = false
         }
-        controllerFuture = null
     }
 
     companion object {

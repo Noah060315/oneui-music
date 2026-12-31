@@ -292,6 +292,14 @@ object HomeRowOrganizer {
         mutable.add(target, moved)
         return mutable
     }
+
+    fun visibleRows(
+        rows: List<HomeRowDescriptor>,
+        hiddenKeys: Set<String>,
+    ): List<HomeRowDescriptor> {
+        if (hiddenKeys.isEmpty()) return rows
+        return rows.filterNot { it.key in hiddenKeys }
+    }
 }
 
 /**

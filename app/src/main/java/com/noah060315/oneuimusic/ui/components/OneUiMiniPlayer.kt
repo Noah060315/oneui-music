@@ -204,6 +204,8 @@ fun OneUiMiniPlayer(
                 scrimAlpha = 0.24f,
                 bottomScrimExtra = 0f,
                 fluidBottomProgress = 0f,
+                fluidGlowProgress = 0.72f,
+                fluidExpandProgress = 0f,
                 showFrostedTexture = true,
                 cornerRadius = MiniPlayerMetrics.CornerRadius,
                 useSamsungBlur = true,
@@ -215,8 +217,8 @@ fun OneUiMiniPlayer(
                     .background(
                         Brush.horizontalGradient(
                             colors = listOf(
-                                palette.primaryDeep.copy(alpha = 0.55f),
-                                palette.secondaryDeep.copy(alpha = 0.55f),
+                                palette.primaryDeep.copy(alpha = 0.28f),
+                                palette.secondaryDeep.copy(alpha = 0.28f),
                             ),
                         ),
                     ),

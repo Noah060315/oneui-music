@@ -36,12 +36,14 @@ import com.noah060315.oneuimusic.ui.theme.OneUiMotion
 import com.noah060315.oneuimusic.ui.theme.OneUiShapes
 import com.noah060315.oneuimusic.ui.theme.OneUiSpacing
 import kotlinx.coroutines.delay
+import kotlin.math.abs
 
 /**
- * Top featured Home carousel using one unified frosted spotlight card design:
- * blurred cover art background with visible frosted-glass texture, inset rounded cover on the
- * left, category kicker / title / subtitle / footer metadata on the right, translucent play pill,
- * and automatic 5-second scrolling.
+ * Top featured Home carousel using the same frosted glass & live moving fluid color backdrop
+ * as Now Playing and the Mini Player: blurred cover art with two-color fluid diffusion,
+ * active frosted texture tier (Lite / Efficient / Crystal with light-cast grain shadows),
+ * inset rounded cover on the left, category kicker / title / subtitle / footer metadata on
+ * the right, translucent play pill, and automatic 5-second scrolling.
  */
 @Composable
 fun HeroWaveBanner(
@@ -118,43 +120,49 @@ fun HeroWaveBanner(
                     onLongClick = { targetItem?.let(onLongPressCard) },
                 ),
         ) {
-            // Adaptive deep vibrant diagonal gradient + blurred cover art frosted texture
+            // Live two-color moving fluid backdrop + frosted glass texture matching Now Playing / Mini Player
+            val isNearCurrent = abs(pageIndex - pagerState.currentPage) <= 1
             NativeBlurredCoverBackdrop(
                 imageUrl = artUrl,
                 title = slide.title,
                 blurRadius = 38.dp,
-                scrimAlpha = 0.22f,
-                bottomScrimExtra = 0.16f,
+                scrimAlpha = 0.24f,
+                bottomScrimExtra = 0.14f,
                 fluidBottomProgress = 0f,
+                fluidGlowProgress = if (isNearCurrent) 0.85f else 0f,
+                fluidExpandProgress = 0f,
                 showFrostedTexture = true,
                 frostedTextureStrength = 1.0f,
                 forceDarkScrim = true,
+                cornerRadius = OneUiShapes.BannerCorner,
+                useSamsungBlur = true,
                 modifier = Modifier.fillMaxSize(),
             )
 
+            // Light directional tint preserving frosted grain clarity while keeping text crisp
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
-                        Brush.linearGradient(
+                        Brush.horizontalGradient(
                             colors = listOf(
-                                palette.primaryDeep.copy(alpha = 0.65f),
-                                palette.secondaryDeep.copy(alpha = 0.72f),
+                                palette.primaryDeep.copy(alpha = 0.18f),
+                                palette.secondaryDeep.copy(alpha = 0.30f),
                             ),
                         ),
                     ),
             )
 
-            // Soft diagonal frosted glass sheen
+            // Subtle diagonal glass edge sheen
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.linearGradient(
                             colors = listOf(
-                                Color.White.copy(alpha = 0.10f),
+                                Color.White.copy(alpha = 0.06f),
                                 Color.Transparent,
-                                Color.Black.copy(alpha = 0.16f),
+                                Color.Black.copy(alpha = 0.14f),
                             ),
                         ),
                     ),

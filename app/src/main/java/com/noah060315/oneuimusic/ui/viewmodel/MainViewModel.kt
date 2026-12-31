@@ -1188,6 +1188,24 @@ class MainViewModel(
         }
     }
 
+    fun setBackgroundPlaybackEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setBackgroundPlaybackEnabled(enabled)
+            showStatus(
+                if (enabled) "Background playback enabled" else "Playback pauses when you leave the app",
+            )
+        }
+    }
+
+    fun setLockScreenPlayerEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setLockScreenPlayerEnabled(enabled)
+            showStatus(
+                if (enabled) "Lock screen player enabled" else "Lock screen player disabled",
+            )
+        }
+    }
+
     fun openRowOrderSheet() {
         _isRowOrderSheetOpen.value = true
     }
@@ -1223,6 +1241,14 @@ class MainViewModel(
         }
     }
 
+    fun toggleHomeRowVisibility(key: String) {
+        viewModelScope.launch {
+            val current = preferences.value.hiddenHomeRows
+            val updated = if (key in current) current - key else current + key
+            preferencesRepository.setHiddenHomeRows(updated)
+        }
+    }
+
     fun resetHomeRowOrder() {
         viewModelScope.launch {
             val defaultKeys = HomeRowOrganizer.normalizeManualOrder(
@@ -1231,7 +1257,8 @@ class MainViewModel(
                 songVersionsOnly = preferences.value.songVersionsOnly,
             )
             preferencesRepository.setHomeRowOrder(defaultKeys)
-            showStatus("Home row order reset")
+            preferencesRepository.setHiddenHomeRows(emptySet())
+            showStatus("Home row layout reset")
         }
     }
 

@@ -1,11 +1,19 @@
 package com.noah060315.oneuimusic.ui.components
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -32,12 +40,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -161,35 +173,75 @@ fun OneUiDialog(
     val colors = OneUiTheme.colors
     val cardBg = if (colors.isDark) Color(0xFF222226) else Color(0xFFFCFCFF)
     val dividerColor = if (colors.isDark) Color.White.copy(alpha = 0.23f) else Color.Black.copy(alpha = 0.23f)
+    val visibleState = remember { MutableTransitionState(false) }
+    val scope = rememberCoroutineScope()
+    var dismissing by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        visibleState.targetState = true
+    }
+    val animatedDismiss: () -> Unit = {
+        if (!dismissing) {
+            dismissing = true
+            visibleState.targetState = false
+            scope.launch {
+                delay(180L)
+                onDismissRequest()
+            }
+        }
+    }
 
     Dialog(
-        onDismissRequest = onDismissRequest,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        onDismissRequest = animatedDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismissRequest,
-                )
-                .navigationBarsPadding()
-                .padding(horizontal = 10.dp, vertical = 10.dp),
-            contentAlignment = Alignment.BottomCenter,
+        AnimatedVisibility(
+            visibleState = visibleState,
+            enter = fadeIn(tween(200, easing = OneUiMotion.StandardEasing)),
+            exit = fadeOut(tween(170, easing = OneUiMotion.StandardEasing)),
         ) {
-            Column(
+            Box(
                 modifier = Modifier
-                    .widthIn(max = 520.dp)
-                    .fillMaxWidth()
-                    .clip(OneUiShapes.Dialog)
-                    .background(cardBg)
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.44f))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        onClick = {},
-                    ),
+                        onClick = animatedDismiss,
+                    )
+                    .navigationBarsPadding()
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                contentAlignment = Alignment.BottomCenter,
             ) {
+                AnimatedVisibility(
+                    visibleState = visibleState,
+                    enter = slideInVertically(
+                        tween(260, easing = OneUiMotion.StandardEasing),
+                    ) { it / 6 } + scaleIn(
+                        tween(260, easing = OneUiMotion.StandardEasing),
+                        initialScale = 0.94f,
+                    ) + fadeIn(tween(210, easing = OneUiMotion.StandardEasing)),
+                    exit = slideOutVertically(
+                        tween(180, easing = OneUiMotion.StandardEasing),
+                    ) { it / 8 } + scaleOut(
+                        tween(180, easing = OneUiMotion.StandardEasing),
+                        targetScale = 0.95f,
+                    ) + fadeOut(tween(160, easing = OneUiMotion.StandardEasing)),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = 520.dp)
+                            .fillMaxWidth()
+                            .clip(OneUiShapes.Dialog)
+                            .background(cardBg)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {},
+                            ),
+                    ) {
                 OneUiText(
                     text = title,
                     color = colors.onSurfaceHighest,
@@ -239,7 +291,7 @@ fun OneUiDialog(
                             text = dismissText,
                             color = colors.onSurfaceLow,
                             enabled = true,
-                            onClick = onDismissAction ?: onDismissRequest,
+                            onClick = onDismissAction ?: animatedDismiss,
                             modifier = Modifier.weight(1f),
                         )
                         Box(
@@ -256,6 +308,8 @@ fun OneUiDialog(
                         onClick = onConfirm,
                         modifier = Modifier.weight(1f),
                     )
+                }
+            }
                 }
             }
         }

@@ -210,4 +210,33 @@ class HomeRowAndSongFilterTest {
         val rows = HomeRowOrganizer.availableRows(feed, songVersionsOnly = false)
         assertEquals(listOf("Mixed for you", "Personalized mixes"), rows.map { it.title })
     }
+
+    @Test
+    fun visibleRowsHidesSelectedRowsAndPreservesOrder() {
+        val ordered = HomeRowOrganizer.orderedRows(
+            feed = sampleFeed(),
+            mode = HomeRowOrderMode.AUTOMATIC,
+            manualOrder = emptyList(),
+        )
+        assertEquals(ordered, HomeRowOrganizer.visibleRows(ordered, emptySet()))
+
+        val hidden = setOf(
+            HomeRowOrganizer.KEY_LISTEN_AGAIN,
+            HomeRowOrganizer.extraSectionKey("Music videos for you"),
+        )
+        val visible = HomeRowOrganizer.visibleRows(ordered, hidden)
+        assertEquals(
+            listOf(
+                "Quick picks",
+                "Start radio",
+                "Mixed for you",
+                "Trending songs",
+                "Recommended albums",
+            ),
+            visible.map { it.title },
+        )
+
+        val allHidden = ordered.map { it.key }.toSet()
+        assertTrue(HomeRowOrganizer.visibleRows(ordered, allHidden).isEmpty())
+    }
 }

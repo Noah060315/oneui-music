@@ -1,5 +1,6 @@
 package com.noah060315.oneuimusic
 
+import com.noah060315.oneuimusic.ui.components.FrostedTexturePreset
 import com.noah060315.oneuimusic.ui.components.SamsungBlurConfig
 import com.noah060315.oneuimusic.ui.components.SamsungBlurMode
 import com.noah060315.oneuimusic.ui.components.SamsungBlurPreset
@@ -22,6 +23,10 @@ class SamsungBlurConfigTest {
         assertFalse(defaults.useCustomCurve)
         assertEquals(0.85f, defaults.frostedGrain, 0.0001f)
         assertEquals(0.45f, defaults.glassGlint, 0.0001f)
+        assertEquals(0.50f, defaults.fluidBlend, 0.0001f)
+        assertEquals(FrostedTexturePreset.EFFICIENT, defaults.frostedTexturePreset)
+        assertEquals(0.65f, defaults.crystalGrainShadow, 0.0001f)
+        assertEquals(1.0f, defaults.frostedGrainSize, 0.0001f)
     }
 
     @Test
@@ -40,15 +45,28 @@ class SamsungBlurConfigTest {
             fluidIntensity = 0.94f,
             fluidReach = 0.78f,
             fluidSpeed = 1.6f,
+            fluidBlend = 0.28f,
             topScrimAlpha = 0.55f,
             bottomScrimAlpha = 0.25f,
             frostedGrain = 1.35f,
             glassGlint = 0.80f,
+            frostedTexturePreset = FrostedTexturePreset.HIGH,
+            crystalGrainShadow = 1.25f,
+            frostedGrainSize = 2.45f,
         )
 
         val encoded = json.encodeToString(custom)
         val decoded = json.decodeFromString<SamsungBlurConfig>(encoded)
         assertEquals(custom, decoded)
+    }
+
+    @Test
+    fun frostedTexturePresetRoundTripsEveryTier() {
+        FrostedTexturePreset.entries.forEach { tier ->
+            val cfg = SamsungBlurConfig(frostedTexturePreset = tier)
+            val decoded = json.decodeFromString<SamsungBlurConfig>(json.encodeToString(cfg))
+            assertEquals(tier, decoded.frostedTexturePreset)
+        }
     }
 
     @Test
@@ -60,5 +78,9 @@ class SamsungBlurConfigTest {
         assertEquals(SamsungBlurPreset.HIGH_DARK, decoded.preset)
         assertEquals(0.85f, decoded.frostedGrain, 0.0001f)
         assertEquals(0.45f, decoded.glassGlint, 0.0001f)
+        assertEquals(0.50f, decoded.fluidBlend, 0.0001f)
+        assertEquals(FrostedTexturePreset.EFFICIENT, decoded.frostedTexturePreset)
+        assertEquals(0.65f, decoded.crystalGrainShadow, 0.0001f)
+        assertEquals(1.0f, decoded.frostedGrainSize, 0.0001f)
     }
 }

@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -22,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.noah060315.oneuimusic.player.PlaybackEngineBridge
 import com.noah060315.oneuimusic.ui.MainScreen
 import com.noah060315.oneuimusic.ui.components.SamsungBlurMode
 import com.noah060315.oneuimusic.ui.theme.DarkOneUiColors
@@ -113,9 +115,19 @@ class MainActivity : ComponentActivity() {
         handleLaunchIntent(intent)
     }
 
+    override fun onStart() {
+        super.onStart()
+        PlaybackEngineBridge.isMainActivityForeground = true
+    }
+
     override fun onStop() {
+        PlaybackEngineBridge.isMainActivityForeground = false
+        PlaybackEngineBridge.lastMainActivityStopElapsedMs = SystemClock.elapsedRealtime()
         val app = application as? SamsungMusicApplication
         if (app != null && app.isContainerReady) {
+            if (!isChangingConfigurations && !PlaybackEngineBridge.backgroundPlaybackEnabled) {
+                app.container.playerController.pauseIfPlaying()
+            }
             app.container.playerController.flushPersistedPlaybackState()
         }
         super.onStop()

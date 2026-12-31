@@ -9,6 +9,12 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -185,6 +191,19 @@ fun MainScreen(
     val showBottomNav = !isSubScreen
     val hasMiniPlayer = !isLoginOpen && playerState.currentTrack != null
 
+    val activeDestination = when {
+        isLoginOpen -> MainDestination.LOGIN
+        isSettingsOpen -> MainDestination.SETTINGS
+        artistState.isVisible -> MainDestination.ARTIST
+        detailState.isVisible -> MainDestination.DETAIL
+        isSearchOpen -> MainDestination.SEARCH
+        else -> MainDestination.TABS
+    }
+    var lastArtistState by remember { mutableStateOf(artistState) }
+    var lastDetailState by remember { mutableStateOf(detailState) }
+    if (artistState.isVisible) lastArtistState = artistState
+    if (detailState.isVisible) lastDetailState = detailState
+
     CompositionLocalProvider(
         LocalSamsungBlurConfig provides preferences.blurConfig,
         LocalSamsungBlurStatusCallback provides { blurStatus = it },
@@ -194,150 +213,199 @@ fun MainScreen(
                 .fillMaxSize()
                 .background(colors.background),
         ) {
-            // Active Top-Level Screen or Overlay
-            when {
-                isLoginOpen -> WebViewLoginScreen(
-                    isAuthenticating = accountState.isAuthenticating,
-                    errorMessage = accountState.errorMessage,
-                    onSignedIn = viewModel::onGoogleSignedIn,
-                    onBackClick = viewModel::closeLogin,
-                )
-                isSettingsOpen -> SettingsScreen(
-                    preferences = preferences,
-                    accountState = accountState,
-                    currentTrack = playerState.currentTrack,
-                    blurStatus = blurStatus,
-                    audioEffectsStatus = playerState.audioEffectsStatus,
-                    hasMiniPlayer = hasMiniPlayer,
-                    localIndexedTrackCount = localIndexedTrackCount,
-                    isRescanningLocalIndex = isRescanningLocalIndex,
-                    onBackClick = viewModel::closeSettings,
-                    onSelectTheme = viewModel::setThemeMode,
-                    onSelectAudioQuality = viewModel::setAudioQuality,
-                    onToggleSongVersionsOnly = viewModel::setSongVersionsOnly,
-                    onToggleAutoplay = viewModel::setAutoplayEnabled,
-                    onUpdateAudioEffects = viewModel::setAudioEffectsConfig,
-                    onToggleLocalResolver = viewModel::setEnableLocalResolver,
-                    onSelectPreferredFormatTier = viewModel::setPreferredFormatTier,
-                    onSelectFallbackFormatTier = viewModel::setFallbackFormatTier,
-                    onToggleSyncLocalPlays = viewModel::setSyncLocalPlaysToYouTube,
-                    onRescanLocalLibrary = viewModel::rescanLocalIndex,
-                    onOpenHomeRowOrder = viewModel::openRowOrderSheet,
-                    onUpdateBlurConfig = viewModel::setBlurConfig,
-                    onResetBlurConfig = viewModel::resetBlurConfig,
-                    onPrewarmClick = viewModel::prewarmEngine,
-                    onStatusFeedback = viewModel::showStatusMessage,
-                )
-                artistState.isVisible -> {
-                    val artistBottomPadding = rememberOneUiBottomContentPadding(
-                        showBottomNav = false,
-                        hasMiniPlayer = hasMiniPlayer,
+            // Active Top-Level Screen or Overlay with One UI window push/pop & modal transitions
+            AnimatedContent(
+                targetState = activeDestination,
+                transitionSpec = {
+                    val pushSpec = tween<IntOffset>(
+                        durationMillis = OneUiMotion.StandardTransitionDurationMs,
+                        easing = OneUiMotion.StandardEasing,
                     )
-                    val artistBrowseId = artistState.data?.browseId
-                    ArtistScreen(
-                        state = artistState,
-                        isSubscribed = artistBrowseId != null && artistBrowseId in accountState.library.subscribedArtistIds,
-                        currentTrackId = playerState.currentTrack?.id,
-                        isPlaying = playerState.isPlaying,
-                        bottomPadding = artistBottomPadding,
-                        onBack = viewModel::closeArtist,
-                        onSearch = {
-                            viewModel.closeArtist()
-                            viewModel.openSearch()
-                        },
-                        onPlayTrack = { track, queue -> viewModel.playTrack(track, queue) },
-                        onPlayShuffled = { tracks -> viewModel.playShuffled(tracks) },
-                        onToggleSubscribe = { page -> viewModel.toggleSubscribeArtist(page.browseId, page.name) },
-                        onCardClick = viewModel::onCardClick,
-                        onCardLongPress = viewModel::openCardContextMenu,
-                        onTrackLongPress = viewModel::openTrackContextMenu,
-                        onArtistClick = viewModel::openArtist,
-                        onSeeAllPopular = { page ->
-                            val moreId = page.popularMoreBrowseId
-                            if (!moreId.isNullOrBlank()) {
-                                viewModel.onSectionMoreClick(
-                                    "${page.name} • Popular",
-                                    emptyList(),
-                                    moreId,
-                                    page.popularMoreParams,
-                                )
-                            } else {
-                                viewModel.showStatusMessage("Showing top tracks for ${page.name}")
-                            }
-                        },
+                    val fadeInSpec = tween<Float>(240, easing = OneUiMotion.StandardEasing)
+                    val fadeOutSpec = tween<Float>(190, easing = OneUiMotion.StandardEasing)
+                    val scaleSpec = tween<Float>(
+                        durationMillis = OneUiMotion.StandardTransitionDurationMs,
+                        easing = OneUiMotion.StandardEasing,
                     )
-                }
-                detailState.isVisible -> {
-                    val detailId = detailState.data?.id?.removePrefix("VL")
-                    val playbackPlaylistId = detailId?.takeIf {
-                        detailState.data?.kind == MediaKind.PLAYLIST &&
-                            !it.startsWith("section_") &&
-                            it != "local_liked" &&
-                            it != "history" &&
-                            it != "offline_local"
+                    val enteringModal = targetState == MainDestination.LOGIN || targetState == MainDestination.SEARCH
+                    val exitingModal = initialState == MainDestination.LOGIN || initialState == MainDestination.SEARCH
+                    when {
+                        enteringModal -> {
+                            (slideInVertically(pushSpec) { it / 12 } +
+                                scaleIn(scaleSpec, initialScale = 0.97f) +
+                                fadeIn(fadeInSpec)) togetherWith
+                                (scaleOut(scaleSpec, targetScale = 0.96f) + fadeOut(fadeOutSpec))
+                        }
+                        exitingModal -> {
+                            (scaleIn(scaleSpec, initialScale = 0.96f) + fadeIn(fadeInSpec)) togetherWith
+                                (slideOutVertically(pushSpec) { it / 12 } +
+                                    scaleOut(scaleSpec, targetScale = 0.97f) +
+                                    fadeOut(fadeOutSpec))
+                        }
+                        targetState.rank > initialState.rank -> {
+                            (slideInHorizontally(pushSpec) { it / 4 } + fadeIn(fadeInSpec)) togetherWith
+                                (slideOutHorizontally(pushSpec) { -it / 8 } + fadeOut(fadeOutSpec))
+                        }
+                        else -> {
+                            (slideInHorizontally(pushSpec) { -it / 8 } + fadeIn(fadeInSpec)) togetherWith
+                                (slideOutHorizontally(pushSpec) { it / 4 } + fadeOut(fadeOutSpec))
+                        }
                     }
-                    DetailScreen(
-                        detail = detailState.data,
-                        isLoading = detailState.isLoading,
-                        errorMessage = detailState.errorMessage,
-                        currentPlayingTrackId = playerState.currentTrack?.id,
-                        isSignedIn = accountState.isSignedIn,
-                        isSavedPlaylist = detailId != null && detailId in accountState.library.savedPlaylistIds,
-                        isSubscribedArtist = detailId != null && detailId in accountState.library.subscribedArtistIds,
-                        hasMiniPlayer = hasMiniPlayer,
-                        onBackClick = viewModel::closeDetail,
-                        onPlayAll = { tracks ->
-                            if (playbackPlaylistId != null && detailState.data?.hasMore == true) {
-                                viewModel.playPlaylistImmediate(playbackPlaylistId, shuffle = false)
-                            } else if (tracks.isNotEmpty()) {
-                                viewModel.playTrack(tracks.first(), tracks, playbackPlaylistId)
-                            }
-                        },
-                        onShufflePlay = { tracks ->
-                            if (playbackPlaylistId != null && detailState.data?.hasMore == true) {
-                                viewModel.playPlaylistImmediate(playbackPlaylistId, shuffle = true)
-                            } else {
-                                viewModel.playShuffled(tracks, playbackPlaylistId)
-                            }
-                        },
-                        onTrackClick = { track, queue -> viewModel.playTrack(track, queue, playbackPlaylistId) },
-                        onToggleSavePlaylist = viewModel::toggleSaveDetailPlaylist,
-                        onToggleSubscribeArtist = viewModel::toggleSubscribeDetailArtist,
-                        onRenamePlaylist = viewModel::renameCurrentPlaylist,
-                        onDeletePlaylist = viewModel::deleteCurrentPlaylist,
-                        onRemoveTrack = viewModel::removeTrackFromCurrentPlaylist,
-                        onLoadMore = viewModel::loadMoreDetailTracks,
-                        onTrackLongPress = viewModel::openTrackContextMenu,
-                        onArtistClick = viewModel::openArtist,
+                },
+                label = "mainWindowTransition",
+                modifier = Modifier.fillMaxSize(),
+            ) { destination ->
+                when (destination) {
+                    MainDestination.LOGIN -> WebViewLoginScreen(
+                        isAuthenticating = accountState.isAuthenticating,
+                        errorMessage = accountState.errorMessage,
+                        onSignedIn = viewModel::onGoogleSignedIn,
+                        onBackClick = viewModel::closeLogin,
                     )
-                }
-                isSearchOpen -> SearchScreen(
-                    query = searchState.query,
-                    selectedFilter = searchState.selectedFilter,
-                    results = searchState.results,
-                    isLoading = searchState.isLoading,
-                    errorMessage = searchState.errorMessage,
-                    currentPlayingTrackId = playerState.currentTrack?.id,
-                    isPlaying = playerState.isPlaying,
-                    hasMiniPlayer = hasMiniPlayer,
-                    onQueryChange = viewModel::onSearchQueryChange,
-                    onSubmitSearch = viewModel::submitSearch,
-                    onSelectFilter = viewModel::selectSearchFilter,
-                    onResultClick = viewModel::onCardClick,
-                    onPlayResult = viewModel::playCard,
-                    onResultLongPress = viewModel::openCardContextMenu,
-                    onArtistClick = viewModel::openArtist,
-                    onBackClick = viewModel::closeSearch,
-                )
-                else -> AnimatedContent(
-                    targetState = selectedTab,
-                    transitionSpec = {
-                        fadeIn(tween(220, easing = OneUiMotion.AlphaEasing)) togetherWith
-                            fadeOut(tween(160, easing = OneUiMotion.AlphaEasing))
-                    },
-                    label = "mainTabTransition",
-                ) { tab ->
-                    when (tab) {
+                    MainDestination.SETTINGS -> SettingsScreen(
+                        preferences = preferences,
+                        accountState = accountState,
+                        currentTrack = playerState.currentTrack,
+                        blurStatus = blurStatus,
+                        audioEffectsStatus = playerState.audioEffectsStatus,
+                        hasMiniPlayer = hasMiniPlayer,
+                        localIndexedTrackCount = localIndexedTrackCount,
+                        isRescanningLocalIndex = isRescanningLocalIndex,
+                        onBackClick = viewModel::closeSettings,
+                        onSelectTheme = viewModel::setThemeMode,
+                        onSelectAudioQuality = viewModel::setAudioQuality,
+                        onToggleSongVersionsOnly = viewModel::setSongVersionsOnly,
+                        onToggleAutoplay = viewModel::setAutoplayEnabled,
+                        onToggleBackgroundPlayback = viewModel::setBackgroundPlaybackEnabled,
+                        onToggleLockScreenPlayer = viewModel::setLockScreenPlayerEnabled,
+                        onUpdateAudioEffects = viewModel::setAudioEffectsConfig,
+                        onToggleLocalResolver = viewModel::setEnableLocalResolver,
+                        onSelectPreferredFormatTier = viewModel::setPreferredFormatTier,
+                        onSelectFallbackFormatTier = viewModel::setFallbackFormatTier,
+                        onToggleSyncLocalPlays = viewModel::setSyncLocalPlaysToYouTube,
+                        onRescanLocalLibrary = viewModel::rescanLocalIndex,
+                        onOpenHomeRowOrder = viewModel::openRowOrderSheet,
+                        onUpdateBlurConfig = viewModel::setBlurConfig,
+                        onResetBlurConfig = viewModel::resetBlurConfig,
+                        onPrewarmClick = viewModel::prewarmEngine,
+                        onStatusFeedback = viewModel::showStatusMessage,
+                    )
+                    MainDestination.ARTIST -> {
+                        val shownArtist = if (artistState.isVisible) artistState else lastArtistState
+                        val artistBottomPadding = rememberOneUiBottomContentPadding(
+                            showBottomNav = false,
+                            hasMiniPlayer = hasMiniPlayer,
+                        )
+                        val artistBrowseId = shownArtist.data?.browseId
+                        ArtistScreen(
+                            state = shownArtist,
+                            isSubscribed = artistBrowseId != null && artistBrowseId in accountState.library.subscribedArtistIds,
+                            currentTrackId = playerState.currentTrack?.id,
+                            isPlaying = playerState.isPlaying,
+                            bottomPadding = artistBottomPadding,
+                            onBack = viewModel::closeArtist,
+                            onSearch = {
+                                viewModel.closeArtist()
+                                viewModel.openSearch()
+                            },
+                            onPlayTrack = { track, queue -> viewModel.playTrack(track, queue) },
+                            onPlayShuffled = { tracks -> viewModel.playShuffled(tracks) },
+                            onToggleSubscribe = { page -> viewModel.toggleSubscribeArtist(page.browseId, page.name) },
+                            onCardClick = viewModel::onCardClick,
+                            onCardLongPress = viewModel::openCardContextMenu,
+                            onTrackLongPress = viewModel::openTrackContextMenu,
+                            onArtistClick = viewModel::openArtist,
+                            onSeeAllPopular = { page ->
+                                val moreId = page.popularMoreBrowseId
+                                if (!moreId.isNullOrBlank()) {
+                                    viewModel.onSectionMoreClick(
+                                        "${page.name} • Popular",
+                                        emptyList(),
+                                        moreId,
+                                        page.popularMoreParams,
+                                    )
+                                } else {
+                                    viewModel.showStatusMessage("Showing top tracks for ${page.name}")
+                                }
+                            },
+                        )
+                    }
+                    MainDestination.DETAIL -> {
+                        val shownDetail = if (detailState.isVisible) detailState else lastDetailState
+                        val detailId = shownDetail.data?.id?.removePrefix("VL")
+                        val playbackPlaylistId = detailId?.takeIf {
+                            shownDetail.data?.kind == MediaKind.PLAYLIST &&
+                                !it.startsWith("section_") &&
+                                it != "local_liked" &&
+                                it != "history" &&
+                                it != "offline_local"
+                        }
+                        DetailScreen(
+                            detail = shownDetail.data,
+                            isLoading = shownDetail.isLoading,
+                            errorMessage = shownDetail.errorMessage,
+                            currentPlayingTrackId = playerState.currentTrack?.id,
+                            isSignedIn = accountState.isSignedIn,
+                            isSavedPlaylist = detailId != null && detailId in accountState.library.savedPlaylistIds,
+                            isSubscribedArtist = detailId != null && detailId in accountState.library.subscribedArtistIds,
+                            hasMiniPlayer = hasMiniPlayer,
+                            onBackClick = viewModel::closeDetail,
+                            onPlayAll = { tracks ->
+                                if (playbackPlaylistId != null && shownDetail.data?.hasMore == true) {
+                                    viewModel.playPlaylistImmediate(playbackPlaylistId, shuffle = false)
+                                } else if (tracks.isNotEmpty()) {
+                                    viewModel.playTrack(tracks.first(), tracks, playbackPlaylistId)
+                                }
+                            },
+                            onShufflePlay = { tracks ->
+                                if (playbackPlaylistId != null && shownDetail.data?.hasMore == true) {
+                                    viewModel.playPlaylistImmediate(playbackPlaylistId, shuffle = true)
+                                } else {
+                                    viewModel.playShuffled(tracks, playbackPlaylistId)
+                                }
+                            },
+                            onTrackClick = { track, queue -> viewModel.playTrack(track, queue, playbackPlaylistId) },
+                            onToggleSavePlaylist = viewModel::toggleSaveDetailPlaylist,
+                            onToggleSubscribeArtist = viewModel::toggleSubscribeDetailArtist,
+                            onRenamePlaylist = viewModel::renameCurrentPlaylist,
+                            onDeletePlaylist = viewModel::deleteCurrentPlaylist,
+                            onRemoveTrack = viewModel::removeTrackFromCurrentPlaylist,
+                            onLoadMore = viewModel::loadMoreDetailTracks,
+                            onTrackLongPress = viewModel::openTrackContextMenu,
+                            onArtistClick = viewModel::openArtist,
+                        )
+                    }
+                    MainDestination.SEARCH -> SearchScreen(
+                        query = searchState.query,
+                        selectedFilter = searchState.selectedFilter,
+                        results = searchState.results,
+                        isLoading = searchState.isLoading,
+                        errorMessage = searchState.errorMessage,
+                        currentPlayingTrackId = playerState.currentTrack?.id,
+                        isPlaying = playerState.isPlaying,
+                        hasMiniPlayer = hasMiniPlayer,
+                        onQueryChange = viewModel::onSearchQueryChange,
+                        onSubmitSearch = viewModel::submitSearch,
+                        onSelectFilter = viewModel::selectSearchFilter,
+                        onResultClick = viewModel::onCardClick,
+                        onPlayResult = viewModel::playCard,
+                        onResultLongPress = viewModel::openCardContextMenu,
+                        onArtistClick = viewModel::openArtist,
+                        onBackClick = viewModel::closeSearch,
+                    )
+                    MainDestination.TABS -> AnimatedContent(
+                        targetState = selectedTab,
+                        transitionSpec = {
+                            val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                            val slideSpec = tween<IntOffset>(240, easing = OneUiMotion.StandardEasing)
+                            (slideInHorizontally(slideSpec) { dir * (it / 14) } +
+                                fadeIn(tween(220, easing = OneUiMotion.StandardEasing))) togetherWith
+                                (slideOutHorizontally(slideSpec) { -dir * (it / 14) } +
+                                    fadeOut(tween(150, easing = OneUiMotion.StandardEasing)))
+                        },
+                        label = "mainTabTransition",
+                    ) { tab ->
+                        when (tab) {
                         MainTab.HOME -> HomeScreen(
                             feed = homeState.feed,
                             selectedChipId = homeState.selectedChipId,
@@ -349,6 +417,7 @@ fun MainScreen(
                             songVersionsOnly = preferences.songVersionsOnly,
                             homeRowOrderMode = preferences.homeRowOrderMode,
                             homeRowOrder = preferences.homeRowOrder,
+                            hiddenHomeRows = preferences.hiddenHomeRows,
                             onSearchClick = { viewModel.openSearch() },
                             onOpenRowOrder = viewModel::openRowOrderSheet,
                             onOpenOfflineLibrary = openOfflineLibraryWithPermission,
@@ -395,6 +464,7 @@ fun MainScreen(
                             onCreatePlaylist = { title -> viewModel.createPlaylist(title) },
                             onOpenSettings = viewModel::openSettings,
                         )
+                        }
                     }
                 }
             }
@@ -625,6 +695,8 @@ fun MainScreen(
                             bottomScrimExtra = bottomScrimExtra,
                             topScrimExtra = topScrimExtra,
                             fluidBottomProgress = p,
+                            fluidGlowProgress = 0.72f + 0.28f * p,
+                            fluidExpandProgress = p,
                             showFrostedTexture = true,
                             blurConfig = preferences.blurConfig,
                             cornerRadius = sheetCorner,
@@ -870,8 +942,10 @@ fun MainScreen(
                 HomeRowOrderSheet(
                     mode = preferences.homeRowOrderMode,
                     rows = orderedRows,
+                    hiddenRowKeys = preferences.hiddenHomeRows,
                     onSelectMode = viewModel::setHomeRowOrderMode,
                     onMoveRow = viewModel::moveHomeRow,
+                    onToggleRowVisibility = viewModel::toggleHomeRowVisibility,
                     onResetOrder = viewModel::resetHomeRowOrder,
                     onDismiss = viewModel::closeRowOrderSheet,
                 )
@@ -1011,4 +1085,13 @@ fun MainScreen(
             }
         }
     }
+}
+
+private enum class MainDestination(val rank: Int) {
+    TABS(0),
+    SEARCH(1),
+    DETAIL(2),
+    ARTIST(3),
+    SETTINGS(4),
+    LOGIN(5),
 }

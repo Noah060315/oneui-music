@@ -3,9 +3,14 @@ package com.noah060315.oneuimusic.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -64,6 +69,7 @@ import com.noah060315.oneuimusic.data.model.Track
 import com.noah060315.oneuimusic.player.AudioEffectsConfig
 import com.noah060315.oneuimusic.player.AudioEffectsHardwareStatus
 import com.noah060315.oneuimusic.ui.components.ArtworkCard
+import com.noah060315.oneuimusic.ui.components.FrostedTexturePreset
 import com.noah060315.oneuimusic.ui.components.NativeBlurredCoverBackdrop
 import com.noah060315.oneuimusic.ui.components.OneUiDialog
 import com.noah060315.oneuimusic.ui.components.OneUiGroupedCard
@@ -107,6 +113,8 @@ fun SettingsScreen(
     onSelectAudioQuality: (PreferredAudioQuality) -> Unit,
     onToggleSongVersionsOnly: (Boolean) -> Unit,
     onToggleAutoplay: (Boolean) -> Unit,
+    onToggleBackgroundPlayback: (Boolean) -> Unit = {},
+    onToggleLockScreenPlayer: (Boolean) -> Unit = {},
     onUpdateAudioEffects: (AudioEffectsConfig) -> Unit,
     onToggleLocalResolver: (Boolean) -> Unit = {},
     onSelectPreferredFormatTier: (LocalFormatTier) -> Unit = {},
@@ -129,8 +137,22 @@ fun SettingsScreen(
     AnimatedContent(
         targetState = showBlurCustomizer,
         transitionSpec = {
-            fadeIn(tween(220, easing = OneUiMotion.AlphaEasing)) togetherWith
-                fadeOut(tween(160, easing = OneUiMotion.AlphaEasing))
+            val forward = targetState && !initialState
+            val specInt = tween<androidx.compose.ui.unit.IntOffset>(
+                durationMillis = OneUiMotion.StandardTransitionDurationMs,
+                easing = OneUiMotion.StandardEasing,
+            )
+            val specFade = tween<Float>(
+                durationMillis = 240,
+                easing = OneUiMotion.StandardEasing,
+            )
+            if (forward) {
+                (slideInHorizontally(specInt) { it / 3 } + fadeIn(specFade)) togetherWith
+                    (slideOutHorizontally(specInt) { -it / 6 } + fadeOut(tween(200, easing = OneUiMotion.StandardEasing)))
+            } else {
+                (slideInHorizontally(specInt) { -it / 6 } + fadeIn(specFade)) togetherWith
+                    (slideOutHorizontally(specInt) { it / 3 } + fadeOut(tween(200, easing = OneUiMotion.StandardEasing)))
+            }
         },
         label = "settingsSubPage",
         modifier = modifier.fillMaxSize(),
@@ -158,6 +180,8 @@ fun SettingsScreen(
                 onSelectAudioQuality = onSelectAudioQuality,
                 onToggleSongVersionsOnly = onToggleSongVersionsOnly,
                 onToggleAutoplay = onToggleAutoplay,
+                onToggleBackgroundPlayback = onToggleBackgroundPlayback,
+                onToggleLockScreenPlayer = onToggleLockScreenPlayer,
                 onUpdateAudioEffects = onUpdateAudioEffects,
                 onToggleLocalResolver = onToggleLocalResolver,
                 onSelectPreferredFormatTier = onSelectPreferredFormatTier,
@@ -186,6 +210,8 @@ private fun MainSettingsPage(
     onSelectAudioQuality: (PreferredAudioQuality) -> Unit,
     onToggleSongVersionsOnly: (Boolean) -> Unit,
     onToggleAutoplay: (Boolean) -> Unit,
+    onToggleBackgroundPlayback: (Boolean) -> Unit = {},
+    onToggleLockScreenPlayer: (Boolean) -> Unit = {},
     onUpdateAudioEffects: (AudioEffectsConfig) -> Unit,
     onToggleLocalResolver: (Boolean) -> Unit,
     onSelectPreferredFormatTier: (LocalFormatTier) -> Unit,
@@ -279,10 +305,18 @@ private fun MainSettingsPage(
         accountState.isSignedIn -> "$qualityName • Standard (256 kbps requires Premium)"
         else -> "$qualityName • Sign in with Premium for 256 kbps"
     }
-    val rowLayoutLabel = if (preferences.homeRowOrderMode == HomeRowOrderMode.AUTOMATIC) {
-        "Automatic"
-    } else {
-        "Manual order"
+    val rowLayoutLabel = buildString {
+        append(
+            if (preferences.homeRowOrderMode == HomeRowOrderMode.AUTOMATIC) {
+                "Automatic"
+            } else {
+                "Manual order"
+            },
+        )
+        val hiddenCount = preferences.hiddenHomeRows.size
+        if (hiddenCount > 0) {
+            append(" • $hiddenCount hidden")
+        }
     }
     val blurSummary = buildString {
         val cfg = preferences.blurConfig
@@ -294,7 +328,7 @@ private fun MainSettingsPage(
             append("${cfg.blurRadius} px")
         }
         if (cfg.frostedGrain > 0.01f) {
-            append(" • Frosted glass")
+            append(" • ${cfg.frostedTexturePreset.label} frost")
         }
     }
 
@@ -468,6 +502,88 @@ private fun MainSettingsPage(
                             checked = preferences.autoplayEnabled,
                             onCheckedChange = onToggleAutoplay,
                             modifier = Modifier.testTag("settings_autoplay_toggle"),
+                        )
+                    }
+
+                    OneUiInsetDivider(startInset = SettingsDividerInset)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .oneUiRecoilClickable(
+                                scaleDown = OneUiMotion.RecoilListScale,
+                                shape = RoundedCornerShape(0.dp),
+                                onClick = { onToggleBackgroundPlayback(!preferences.backgroundPlaybackEnabled) },
+                            )
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SettingsIconBadge(iconRes = R.drawable.ic_oui_audio, tint = Color(0xFF6B7CFF))
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            OneUiText(
+                                text = "Background playback",
+                                color = colors.onSurfaceHighest,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            OneUiText(
+                                text = "Keep playing when leaving the app or turning off the screen",
+                                color = colors.onSurfaceLowest,
+                                fontSize = 12.5.sp,
+                                lineHeight = 16.5.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        OneUiSwitch(
+                            checked = preferences.backgroundPlaybackEnabled,
+                            onCheckedChange = onToggleBackgroundPlayback,
+                            modifier = Modifier.testTag("settings_background_playback_toggle"),
+                        )
+                    }
+
+                    OneUiInsetDivider(startInset = SettingsDividerInset)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .oneUiRecoilClickable(
+                                scaleDown = OneUiMotion.RecoilListScale,
+                                shape = RoundedCornerShape(0.dp),
+                                onClick = { onToggleLockScreenPlayer(!preferences.lockScreenPlayerEnabled) },
+                            )
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SettingsIconBadge(iconRes = R.drawable.ic_oui_lock_outline, tint = Color(0xFFE07A5F))
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            OneUiText(
+                                text = "Lock screen player",
+                                color = colors.onSurfaceHighest,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            OneUiText(
+                                text = "Show full-screen player controls when locked",
+                                color = colors.onSurfaceLowest,
+                                fontSize = 12.5.sp,
+                                lineHeight = 16.5.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        OneUiSwitch(
+                            checked = preferences.lockScreenPlayerEnabled,
+                            onCheckedChange = onToggleLockScreenPlayer,
+                            modifier = Modifier.testTag("settings_lock_screen_player_toggle"),
                         )
                     }
 
@@ -1087,6 +1203,13 @@ private fun BlurAndGlassSettingsPage(
                             valueRange = 0f..3f,
                             onValueChange = { applyChange(draftConfig.copy(fluidSpeed = it)) },
                         )
+                        OneUiSliderRow(
+                            label = "Fluid color blend",
+                            valueText = "${(draftConfig.fluidBlend * 100f).roundToInt()}%",
+                            value = draftConfig.fluidBlend,
+                            valueRange = 0f..1f,
+                            onValueChange = { applyChange(draftConfig.copy(fluidBlend = it)) },
+                        )
                     }
                 }
                 Spacer(modifier = Modifier.height(20.dp))
@@ -1114,12 +1237,76 @@ private fun BlurAndGlassSettingsPage(
                             valueRange = 0f..0.90f,
                             onValueChange = { applyChange(draftConfig.copy(bottomScrimAlpha = it)) },
                         )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OneUiText(
+                                text = "Frosted texture quality",
+                                color = colors.onSurfaceHighest,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            OneUiSlidingSegmentedControl(
+                                options = FrostedTexturePreset.entries.map { it.label },
+                                selectedIndex = FrostedTexturePreset.entries.indexOf(draftConfig.frostedTexturePreset)
+                                    .coerceAtLeast(0),
+                                onSelectIndex = { idx ->
+                                    FrostedTexturePreset.entries.getOrNull(idx)?.let { texturePreset ->
+                                        applyChange(draftConfig.copy(frostedTexturePreset = texturePreset))
+                                    }
+                                },
+                                height = 48.dp,
+                                modifier = Modifier.testTag("frosted_texture_preset_selector"),
+                            )
+                            OneUiText(
+                                text = draftConfig.frostedTexturePreset.description,
+                                color = colors.onSurfaceLowest,
+                                fontSize = 12.sp,
+                            )
+                        }
+                        AnimatedVisibility(
+                            visible = draftConfig.frostedTexturePreset == FrostedTexturePreset.HIGH,
+                            enter = fadeIn(tween(180)) + expandVertically(tween(220)),
+                            exit = fadeOut(tween(140)) + shrinkVertically(tween(180)),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 2.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                OneUiSliderRow(
+                                    label = "Grain shadows",
+                                    valueText = "${(draftConfig.crystalGrainShadow * 100f).roundToInt()}%",
+                                    value = draftConfig.crystalGrainShadow,
+                                    valueRange = 0f..1.50f,
+                                    onValueChange = { applyChange(draftConfig.copy(crystalGrainShadow = it)) },
+                                    modifier = Modifier.testTag("crystal_grain_shadow_slider"),
+                                )
+                                OneUiText(
+                                    text = "Directional shadow cast away from the active light position",
+                                    color = colors.onSurfaceLowest,
+                                    fontSize = 12.sp,
+                                )
+                            }
+                        }
                         OneUiSliderRow(
                             label = "Frosted grain",
                             valueText = "${(draftConfig.frostedGrain * 100f).roundToInt()}%",
                             value = draftConfig.frostedGrain,
                             valueRange = 0f..1.50f,
                             onValueChange = { applyChange(draftConfig.copy(frostedGrain = it)) },
+                        )
+                        OneUiSliderRow(
+                            label = "Grain size",
+                            valueText = "${(draftConfig.frostedGrainSize * 100f).roundToInt()}%",
+                            value = draftConfig.frostedGrainSize,
+                            valueRange = 0.50f..3.00f,
+                            onValueChange = { applyChange(draftConfig.copy(frostedGrainSize = it)) },
+                            modifier = Modifier.testTag("frosted_grain_size_slider"),
                         )
                         OneUiSliderRow(
                             label = "Glass reflection glint",
@@ -1343,9 +1530,10 @@ private fun OneUiSliderRow(
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
     onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = OneUiTheme.colors
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
